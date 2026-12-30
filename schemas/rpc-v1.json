@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agibuild.dev/schemas/agent-driver/rpc-v1.json",
+  "title": "agent-driver JSON-RPC 2.0 Contract (v1)",
+  "description": "Cross-platform JSON-RPC 2.0 wire contract (4-byte little-endian uint32 length prefix over Unix Domain Socket / Named Pipe) for agent-driver Phase 1–3.",
+  "type": "object",
+  "properties": {
+    "protocol_version": { "const": 1 },
+    "max_frame_bytes": { "const": 8388608 },
+    "exit_codes": {
+      "type": "object",
+      "properties": {
+        "0": { "const": "ok" },
+        "1": { "const": "error (config / target_not_found / ambiguous / permission / driver_unavailable / self_control_blocked / screen_locked / busy / stale_ref / action_failed)" },
+        "2": { "const": "timeout / stalled" },
+        "3": { "const": "circuit_breaker" },
+        "4": { "const": "interactive_blocker" },
+        "5": { "const": "human_override" }
+      }
+    },
+    "error_codes": {
+      "type": "object",
+      "properties": {
+        "-32001": { "const": "config" },
+        "-32002": { "const": "target_not_found" },
+        "-32003": { "const": "ambiguous" },
+        "-32004": { "const": "permission" },
+        "-32005": { "const": "driver_unavailable" },
+        "-32006": { "const": "self_control_blocked" },
+        "-32007": { "const": "screen_locked" },
+        "-32008": { "const": "busy" },
+        "-32010": { "const": "stale_ref" },
+        "-32011": { "const": "action_failed" },
+        "-32012": { "const": "timeout" },
+        "-32013": { "const": "stalled" },
+        "-32015": { "const": "human_override" },
+        "-32016": { "const": "circuit_breaker" },
+        "-32017": { "const": "interactive_blocker" }
+      }
+    },
+    "methods": {
+      "type": "object",
+      "properties": {
+        "system.ping": {
+          "description": "Daemon health, version, build SHA-256, platform, permissions, and human idle ms.",
+          "params": {}
+        },
+        "system.kill_switch": {
+          "description": "Emergency stop: releases all held keys/buttons and cancels in-flight waits.",
+          "params": {}
+        },
+        "system.shutdown": {
+          "description": "Graceful daemon shutdown restoring self-enabled accessibility attributes.",
+          "params": { "reason": "string (optional)" }
+        },
+        "os.apps": {
+          "description": "List running GUI applications.",
+          "params": { "running_only": "boolean (default true)" }
+        },
+        "os.app": {
+          "description": "Lifecycle operation on target application.",
+          "params": { "target": "TargetQuery", "op": "launch|activate|hide|quit", "force": "boolean" }
+        },
+        "os.windows": {
+          "description": "List visible windows with bounds, display_id, state, and 20x20 occlusion_ratio.",
+          "params": { "target": "TargetQuery (optional)" }
+        },
+        "os.window_op": {
+          "description": "Operate on a resolved window.",
+          "params": { "target": "TargetQuery", "op": "focus|raise|minimize|maximize|restore|move|resize|close", "rect": "RectDTO (for move/resize)", "force": "boolean" }
+        },
+        "ui.snapshot": {
+          "description": "Capture compact @eN semantic Accessibility snapshot or incremental diff for a window.",
+          "params": { "target": "TargetQuery", "scope": "window|focused|menubar|@eN", "offset": "integer", "base_rev": "integer (optional)", "diff": "boolean", "query": "string", "max_nodes": "integer", "visit_budget": "integer", "max_depth": "integer", "max_chars": "integer", "max_val_chars": "integer", "include_bounds": "boolean", "keep_a11y": "boolean" }
+        },
+        "ui.act": {
+          "description": "Execute semantic action on a stable @eN ref with live role check, settle, and auto-diff.",
+          "params": { "target": "TargetQuery", "rev": "integer", "ref": "@eN", "op": "press|toggle|select|focus|set_value|increment|decrement|confirm|show_menu|click|double_click|right_click", "value": "string (optional)", "return_diff": "boolean", "settle_ms": "integer", "idempotency_key": "string (optional)" }
+        },
+        "ui.input": {
+          "description": "Background-first keyboard/mouse/paste input injection with focus & clipboard restoration.",
+          "params": { "target": "TargetQuery", "op": "type|paste|key|chord|click_xy|move_xy|scroll|drag|hold|release|release_all", "text": "string", "key": "string", "mods": "string[]", "x": "number", "y": "number", "idempotency_key": "string (optional)" }
+        },
+        "ui.menu": {
+          "description": "Invoke an application AXMenuBar path (works even for 0-window apps).",
+          "params": { "target": "TargetQuery", "path": "string[]", "return_diff": "boolean", "settle_ms": "integer", "idempotency_key": "string (optional)" }
+        },
+        "ui.wait": {
+          "description": "Event-driven wait via kqueue file watch or AX observer / text match.",
+          "params": { "target": "TargetQuery", "until": "file_changed|text_appears|ax_changed|idle", "timeout_ms": "integer", "stall_ms": "integer", "watch_file": "string", "text": "string" }
+        },
+        "adapter.list": {
+          "description": "Phase 2: List registered allowlisted in-process adapters.",
+          "params": {}
+        },
+        "adapter.exec": {
+          "description": "Phase 2: Execute a registered allowlisted in-process adapter.",
+          "params": { "name": "string", "target": "TargetQuery (optional)", "args": "object (optional)", "idempotency_key": "string (optional)" }
+        },
+        "vision.capture": {
+          "description": "Phase 3 (Opt-in): Single-window ScreenCaptureKit capture (requires Screen Recording TCC).",
+          "params": { "target": "TargetQuery", "format": "png|jpeg", "output_path": "string (optional, allowlisted)", "max_dim": "integer (256..4096)" }
+        },
+        "vision.ocr": {
+          "description": "Phase 3 (Opt-in): Local Apple Vision OCR producing @oN refs with window bounds and screen click_xy centers.",
+          "params": { "target": "TargetQuery", "languages": "string[] (default [en-US, zh-Hans])", "keep_image": "boolean", "min_confidence": "number (0..1)" }
+        }
+      }
+    }
+  }
+}

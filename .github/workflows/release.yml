@@ -1,0 +1,40 @@
+name: Release macOS arm64
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run tests
+        run: swift test -Xswiftc -warnings-as-errors
+
+      - name: Build & bundle AgentDriver.app
+        env:
+          AGENT_DRIVER_VERSION: ${{ github.ref_name }}
+          AGENT_DRIVER_APP_DIR: ${{ runner.temp }}/release/AgentDriver.app
+          AGENT_DRIVER_BIN_DIR: ${{ runner.temp }}/bin
+        run: ./scripts/build-macos.sh
+
+      - name: Package tarball & SHA-256 checksum
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          tar -czf agent-driver-darwin-arm64.tar.gz AgentDriver.app
+          shasum -a 256 agent-driver-darwin-arm64.tar.gz > agent-driver-darwin-arm64.tar.gz.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ runner.temp }}/release/agent-driver-darwin-arm64.tar.gz
+            ${{ runner.temp }}/release/agent-driver-darwin-arm64.tar.gz.sha256
+            schemas/rpc-v1.json
+          generate_release_notes: true

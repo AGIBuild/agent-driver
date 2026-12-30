@@ -1,0 +1,365 @@
+import Foundation
+
+/// Stored entry binding `@eN` to its live platform handle & semantic identity fingerprint.
+public struct RefEntry {
+    public let ref: String
+    public let stableKey: String
+    public let shortRole: String
+    public let label: String
+    public let renderedLine: String
+    public let handle: AnyObject?
+}
+
+public struct SnapshotOutput {
+    public let rev: Int
+    public let baseRev: Int?
+    public let mode: String // "full" | "diff"
+    public let tree: String
+    public let visitedNodes: Int
+    public let emittedNodes: Int
+    public let truncated: Bool
+    public let axBlindSuspected: Bool
+
+    public func toDict() -> [String: Any] {
+        var out: [String: Any] = [
+            "rev": rev,
+            "mode": mode,
+            "tree": tree,
+            "visited_nodes": visitedNodes,
+            "emitted_nodes": emittedNodes,
+            "truncated": truncated
+        ]
+        if let br = baseRev { out["base_rev"] = br }
+        if axBlindSuspected { out["ax_blind_suspected"] = true }
+        return out
+    }
+}
+
+final class WindowRevisionState {
+    var currentRev: Int = 0
+    var nextId: Int = 1
+    var entriesByRef: [String: RefEntry] = [:]
+    var refByIdentityKey: [String: String] = [:]
+    var lastFullOrder: [String] = []
+    var lastRenderedByRef: [String: String] = [:]
+}
+
+public final class SnapshotEngine {
+    private let lock = NSLock()
+    private var windows: [String: WindowRevisionState] = [:]
+
+    public init() {}
+
+    private func windowKey(pid: Int32, windowId: Int) -> String {
+        "\(pid):\(windowId)"
+    }
+
+    public func invalidateWindow(pid: Int32, windowId: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let st = windows[windowKey(pid: pid, windowId: windowId)] {
+            st.currentRev += 1
+            st.entriesByRef.removeAll()
+            st.refByIdentityKey.removeAll()
+            st.lastFullOrder.removeAll()
+            st.lastRenderedByRef.removeAll()
+        }
+    }
+
+    public func currentRev(pid: Int32, windowId: Int) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return windows[windowKey(pid: pid, windowId: windowId)]?.currentRev ?? 0
+    }
+
+    public func resolveRef(pid: Int32, windowId: Int, expectedRev: Int, ref: String) throws -> RefEntry {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let st = windows[windowKey(pid: pid, windowId: windowId)] else {
+            throw DriverError(
+                .staleRef,
+                "No snapshot revision exists for window \(windowId); run 'snapshot' first.",
+                hint: "Run 'agent-driver snapshot' on the target window to obtain current @eN refs."
+            )
+        }
+        guard st.currentRev == expectedRev else {
+            throw DriverError(
+                .staleRef,
+                "Ref \(ref) is stale (requested rev \(expectedRev), current rev is \(st.currentRev)).",
+                hint: "Use updated @eN refs from rev \(st.currentRev) and retry.",
+                data: ["rev": st.currentRev, "base_rev": expectedRev]
+            )
+        }
+        guard let entry = st.entriesByRef[ref] else {
+            throw DriverError(
+                .staleRef,
+                "Ref \(ref) does not exist at rev \(expectedRev).",
+                hint: "Run 'snapshot' to inspect valid @eN refs for this window.",
+                data: ["rev": st.currentRev]
+            )
+        }
+        return entry
+    }
+
+    public func resolveScopeHandle(pid: Int32, windowId: Int, ref: String) throws -> AnyObject {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let st = windows[windowKey(pid: pid, windowId: windowId)],
+              let entry = st.entriesByRef[ref],
+              let handle = entry.handle else {
+            throw DriverError(
+                .staleRef,
+                "Scope ref \(ref) not found in active window revision.",
+                hint: "Run a full 'snapshot' first, then pass a valid container @eN to --scope."
+            )
+        }
+        return handle
+    }
+
+    public func render(
+        capture: RawTreeCapture,
+        wantDiff: Bool,
+        baseRev: Int?,
+        scoped: Bool,
+        query: String?,
+        maxNodes: Int,
+        maxChars: Int,
+        maxValChars: Int,
+        includeBounds: Bool
+    ) -> SnapshotOutput {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let wid = capture.target.windowId ?? 0
+        let key = windowKey(pid: capture.target.pid, windowId: wid)
+        let st = windows[key] ?? {
+            let created = WindowRevisionState()
+            windows[key] = created
+            return created
+        }()
+
+        let prevRev = st.currentRev
+        let prevRendered = st.lastRenderedByRef
+        let prevOrder = st.lastFullOrder
+
+        let nextRev = prevRev + 1
+        var newEntries: [String: RefEntry] = scoped ? st.entriesByRef : [:]
+        var newIdentityMap: [String: String] = scoped ? st.refByIdentityKey : [:]
+        var emittedOrder: [String] = []
+        var emittedRendered: [String: String] = [:]
+        var lines: [String] = []
+        var emittedCount = 0
+        var charCount = 0
+        var truncated = capture.truncatedByBudget
+
+        let qLower = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasQuery = !(qLower ?? "").isEmpty
+
+        let headerTitle = Self.escapeQuoted(Self.truncateText(capture.target.windowTitle ?? "", limit: 120))
+        let header = "# win:\(wid) app:\(capture.target.bundleId) title:\"\(headerTitle)\" rev:\(nextRev) state:\(capture.windowState)"
+        lines.append(header)
+        charCount += header.count + 1
+
+        func allocateRef(for node: SemanticNode) -> String {
+            let idKey = "\(node.stableKey)|\(node.shortRole)|\(node.label)"
+            if let existing = st.refByIdentityKey[idKey] {
+                newIdentityMap[idKey] = existing
+                return existing
+            }
+            let fresh = "@e\(st.nextId)"
+            st.nextId += 1
+            newIdentityMap[idKey] = fresh
+            return fresh
+        }
+
+        func formatNodeLine(_ node: SemanticNode, ref: String?) -> String {
+            var parts: [String] = []
+            if let ref = ref { parts.append(ref) }
+            parts.append(node.shortRole)
+            if !node.label.isEmpty {
+                let lbl = Self.escapeQuoted(Self.truncateText(node.label, limit: 120))
+                parts.append("\"\(lbl)\"")
+            }
+            if node.isSecure {
+                parts.append("[REDACTED]")
+            } else if let val = node.value {
+                let v = Self.escapeQuoted(Self.truncateText(val, limit: maxValChars))
+                parts.append("val=\"\(v)\"")
+            }
+            if includeBounds, let b = node.bounds {
+                parts.append("[\(b.x),\(b.y),\(b.w),\(b.h)]")
+            }
+            for s in node.states { parts.append(s) }
+            if let range = node.shownRange, node.totalChildCount > range.1 {
+                let nextOffset = range.1
+                if let ref = ref {
+                    parts.append("(\(node.totalChildCount) items, showing \(range.0)..\(range.1); use --scope \(ref) --offset \(nextOffset))")
+                } else {
+                    parts.append("(\(node.totalChildCount) items, showing \(range.0)..\(range.1))")
+                }
+            }
+            return parts.joined(separator: " ")
+        }
+
+        func walk(_ node: SemanticNode, indent: Int) {
+            if emittedCount >= maxNodes || charCount >= maxChars {
+                truncated = true
+                return
+            }
+
+            let isCollapsibleWrapper = (node.shortRole == "grp")
+                && !node.isActionable
+                && node.label.isEmpty
+                && node.value == nil
+                && node.states.isEmpty
+                && node.shownRange == nil
+            if isCollapsibleWrapper {
+                for c in node.children {
+                    walk(c, indent: indent)
+                    if truncated { return }
+                }
+                return
+            }
+
+            let needsContainerRef = node.shownRange != nil && node.totalChildCount > (node.shownRange?.1 ?? 0)
+            let assignRef = node.isActionable || needsContainerRef
+
+            var matchesQuery = true
+            if hasQuery, let ql = qLower {
+                matchesQuery = node.label.lowercased().contains(ql)
+                    || (node.value?.lowercased().contains(ql) ?? false)
+                    || node.shortRole.contains(ql)
+            }
+
+            var assignedRef: String? = nil
+            if assignRef && (!hasQuery || matchesQuery) {
+                let ref = allocateRef(for: node)
+                assignedRef = ref
+                let rendered = formatNodeLine(node, ref: ref)
+                let entry = RefEntry(
+                    ref: ref,
+                    stableKey: node.stableKey,
+                    shortRole: node.shortRole,
+                    label: node.label,
+                    renderedLine: rendered,
+                    handle: node.platformHandle
+                )
+                newEntries[ref] = entry
+                emittedOrder.append(ref)
+                emittedRendered[ref] = rendered
+            }
+
+            let shouldPrint = !hasQuery || matchesQuery || (indent == 0 && node.shortRole == "win")
+            if shouldPrint {
+                let rendered = assignedRef.flatMap { emittedRendered[$0] } ?? formatNodeLine(node, ref: nil)
+                let pad = String(repeating: "  ", count: min(indent, 16))
+                let fullLine = pad + rendered
+                if charCount + fullLine.count + 1 > maxChars {
+                    truncated = true
+                    return
+                }
+                lines.append(fullLine)
+                charCount += fullLine.count + 1
+                if assignedRef != nil { emittedCount += 1 }
+            }
+
+            for c in node.children {
+                walk(c, indent: indent + 1)
+                if emittedCount >= maxNodes || charCount >= maxChars {
+                    truncated = true
+                    return
+                }
+            }
+        }
+
+        walk(capture.root, indent: 0)
+
+        let axBlind = (capture.visitedNodes <= 7 && emittedCount <= 2)
+        if axBlind {
+            lines.insert("# warning: ax_blind_suspected (exposed_nodes=\(capture.visitedNodes); try 'vision ocr' if Screen Recording is enabled)", at: 1)
+        }
+
+        st.currentRev = nextRev
+        st.entriesByRef = newEntries
+        st.refByIdentityKey = newIdentityMap
+        if !scoped && !hasQuery {
+            st.lastFullOrder = emittedOrder
+            st.lastRenderedByRef = emittedRendered
+        } else {
+            for (r, txt) in emittedRendered { st.lastRenderedByRef[r] = txt }
+        }
+
+        let effectiveBase = baseRev ?? (wantDiff && prevRev > 0 ? prevRev : nil)
+        if wantDiff, let bRev = effectiveBase, bRev == prevRev, !prevOrder.isEmpty, !scoped, !hasQuery {
+            var diffLines: [String] = []
+            let currSet = Set(emittedOrder)
+            let prevSet = Set(prevOrder)
+
+            for r in prevOrder where !currSet.contains(r) {
+                if let oldLine = prevRendered[r] { diffLines.append("- \(oldLine)") }
+            }
+            for r in emittedOrder {
+                guard let newLine = emittedRendered[r] else { continue }
+                if !prevSet.contains(r) {
+                    diffLines.append("+ \(newLine)")
+                } else if prevRendered[r] != newLine {
+                    diffLines.append("~ \(newLine)")
+                }
+            }
+
+            let fullLineCount = max(1, emittedOrder.count)
+            if Double(diffLines.count) <= Double(fullLineCount) * 0.60 {
+                let diffHeader = "# win:\(wid) rev:\(nextRev) base:\(bRev) changed:\(diffLines.count)"
+                var outLines = [diffHeader]
+                if axBlind {
+                    outLines.append("# warning: ax_blind_suspected (exposed_nodes=\(capture.visitedNodes))")
+                }
+                outLines.append(contentsOf: diffLines)
+                return SnapshotOutput(
+                    rev: nextRev,
+                    baseRev: bRev,
+                    mode: "diff",
+                    tree: outLines.joined(separator: "\n"),
+                    visitedNodes: capture.visitedNodes,
+                    emittedNodes: emittedCount,
+                    truncated: truncated,
+                    axBlindSuspected: axBlind
+                )
+            }
+        }
+
+        return SnapshotOutput(
+            rev: nextRev,
+            baseRev: effectiveBase,
+            mode: "full",
+            tree: lines.joined(separator: "\n"),
+            visitedNodes: capture.visitedNodes,
+            emittedNodes: emittedCount,
+            truncated: truncated,
+            axBlindSuspected: axBlind
+        )
+    }
+
+    public static func escapeQuoted(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.count)
+        for ch in raw {
+            switch ch {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+
+    public static func truncateText(_ raw: String, limit: Int) -> String {
+        guard limit > 0, raw.count > limit else { return raw }
+        let prefix = String(raw.prefix(limit))
+        let extra = raw.count - limit
+        return "\(prefix)…[+\(extra) chars]"
+    }
+}

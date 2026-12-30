@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Swift toolchain
+        run: swift --version
+
+      - name: Verify AgentDriverCore has zero AppKit / ApplicationServices imports
+        run: |
+          if grep -rnE 'import (AppKit|ApplicationServices|CoreGraphics|Carbon|ScreenCaptureKit|Vision)' Sources/AgentDriverCore; then
+            echo "ERROR: Platform framework leaked into AgentDriverCore!" >&2
+            exit 1
+          fi
+
+      - name: Run SwiftPM unit & cross-platform conformance tests (warnings as errors)
+        run: swift test -Xswiftc -warnings-as-errors
+
+      - name: Build release binary (arm64, warnings as errors)
+        run: swift build -c release --arch arm64 -Xswiftc -warnings-as-errors
+
+      - name: Validate JSON schema syntax
+        run: python3 -m json.tool schemas/rpc-v1.json > /dev/null
+
+      - name: Shell script syntax check
+        run: bash -n scripts/build-macos.sh scripts/install.sh
