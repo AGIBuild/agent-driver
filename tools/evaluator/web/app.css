@@ -803,6 +803,10 @@ dialog.inspector::backdrop {
 }
 .tabpanels { display: grid; }
 .tabpanels > [role="tabpanel"] { grid-area: 1 / 1; min-inline-size: 0; }
+.tabpanels > [role="tabpanel"][hidden="until-found"] {
+  pointer-events: none;
+  align-self: start;
+}
 .tab-body { display: grid; gap: 0.8rem; }
 
 /* Detail content blocks & safe Markdown renderer */

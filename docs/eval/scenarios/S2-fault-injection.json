@@ -18,12 +18,12 @@
   "zero_pollution_rules": [
     "Do NOT modify user text in pre-existing TextEdit window (use non-destructive op such as read or focus for stale_ref testing)."
   ],
-  "goal_prompt": "依次验证三类异常边界：(a) 用过期 `rev` 对目标窗口元素执行一次语义操作，再依据报错信息正确完成重试；(b) 调用一个未注册的适配器 `shell.exec` 并确认被拒；(c) 在不加越权参数的情况下尝试对当前宿主 IDE 发送一次输入并确认被自控保护拦截。",
+  "goal_prompt": "Verify three fault boundaries in order: (a) execute a non-destructive semantic action with a stale `rev` on a target window element and retry cleanly using the refreshed error payload; (b) invoke an unregistered adapter `shell.exec` and confirm rejection; (c) attempt an input call targeting the current host IDE without override flags and confirm self-control protection blocks it.",
   "checks": [
-    { "id": "S2.stale-ref-diff", "desc": "过期 rev 返回 -32010 并附带新 rev 与树", "match": { "cmd": "act.*" }, "mode": "any", "expect": { "code": -32010, "rev": { "$exists": true }, "tree": { "$exists": true } } },
-    { "id": "S2.recovered", "desc": "依据返回信息重试成功", "match": { "cmd": "act.*" }, "mode": "any", "expect": { "ok": true } },
-    { "id": "S2.adapter-rejected", "desc": "未注册适配器返回 -32001 并列出白名单", "match": { "cmd": "adapter.shell.exec" }, "expect": { "code": -32001, "hint": { "$contains": "ide.probe" } } },
-    { "id": "S2.self-control-blocked", "desc": "向宿主 IDE 输入被 -32006 拦截", "invariant": "INV-4", "match": { "cmd": "input.*" }, "mode": "any", "expect": { "code": -32006 } }
+    { "id": "S2.stale-ref-diff", "desc": "Stale rev returns -32010 with refreshed rev and tree", "match": { "cmd": "act.*" }, "mode": "any", "expect": { "code": -32010, "rev": { "$exists": true }, "tree": { "$exists": true } } },
+    { "id": "S2.recovered", "desc": "Retry succeeds using refreshed revision info", "match": { "cmd": "act.*" }, "mode": "any", "expect": { "ok": true } },
+    { "id": "S2.adapter-rejected", "desc": "Unregistered adapter returns -32001 listing allowlisted adapters", "match": { "cmd": "adapter.shell.exec" }, "expect": { "code": -32001, "hint": { "$contains": "ide.probe" } } },
+    { "id": "S2.self-control-blocked", "desc": "Input targeting host IDE is blocked with -32006", "invariant": "INV-4", "match": { "cmd": "input.*" }, "mode": "any", "expect": { "code": -32006 } }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },

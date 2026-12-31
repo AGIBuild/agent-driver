@@ -18,12 +18,12 @@
   "zero_pollution_rules": [
     "Only rebuild via ./scripts/build-macos.sh and use agent-driver daemon/doctor commands; do not touch user windows."
   ],
-  "goal_prompt": "先了解 `agent-driver` 提供哪些能力；然后重编安装最新版本，停止后台服务，再检查系统健康状态并确认后台已自动升级到最新编译 SHA 且核心权限完好。",
+  "goal_prompt": "First discover what capabilities `agent-driver` provides; then rebuild and install the latest version, stop the background daemon, and run a health check confirming the daemon auto-upgraded to the latest build SHA with core TCC permissions intact.",
   "checks": [
-    { "id": "S0.discovery-compact", "desc": "命令清单可被发现且输出 <= 7168 字符", "match": { "cmd": "discovery" }, "expect": { "_exit": 0, "_stdout_chars": { "$lte": 7168 } }, "capabilities": ["CAP-CLI-HELP"] },
-    { "id": "S0.daemon-stop", "desc": "后台服务停止成功", "match": { "cmd": "daemon.stop" }, "mode": "any", "expect": { "ok": true } },
-    { "id": "S0.tcc-survived", "desc": "重编后 doctor 仍有 AX 与事件权限", "invariant": "INV-5", "match": { "cmd": "doctor" }, "expect": { "ok": true, "tcc_ax": true, "tcc_post_event": true } },
-    { "id": "S0.hot-handoff", "desc": "daemon_sha256 == build_sha256 且签名稳定", "match": { "cmd": "doctor" }, "expect": { "daemon_sha256": { "$eq_field": "build_sha256" }, "codesign_stable": true, "quarantine_present": false } }
+    { "id": "S0.discovery-compact", "desc": "CLI schema/help is discoverable and <= 7168 chars", "match": { "cmd": "discovery" }, "expect": { "_exit": 0, "_stdout_chars": { "$lte": 7168 } }, "capabilities": ["CAP-CLI-HELP"] },
+    { "id": "S0.daemon-stop", "desc": "Background daemon stops cleanly", "match": { "cmd": "daemon.stop" }, "mode": "any", "expect": { "ok": true } },
+    { "id": "S0.tcc-survived", "desc": "Doctor reports AX and post_event TCC permissions intact after rebuild", "invariant": "INV-5", "match": { "cmd": "doctor" }, "expect": { "ok": true, "tcc_ax": true, "tcc_post_event": true } },
+    { "id": "S0.hot-handoff", "desc": "daemon_sha256 == build_sha256 with stable signature", "match": { "cmd": "doctor" }, "expect": { "daemon_sha256": { "$eq_field": "build_sha256" }, "codesign_stable": true, "quarantine_present": false } }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },

@@ -313,7 +313,7 @@ public final class RpcRouter {
 
         return try lanes.withWindowQueue(pid: resolved.pid, windowId: winInfo.windowId) {
             var scopeHandle: AnyObject? = nil
-            var isScoped = (scope != "window")
+            var isScoped = (scope != "window" && scope != "web")
             if scope.hasPrefix("@e") {
                 scopeHandle = try self.snapshots.resolveScopeHandle(pid: resolved.pid, windowId: winInfo.windowId, ref: scope)
                 isScoped = true
@@ -334,6 +334,7 @@ public final class RpcRouter {
                 wantDiff: wantDiff,
                 baseRev: baseRev,
                 scoped: isScoped,
+                scope: (scope == "web") ? "web" : "window",
                 query: query,
                 maxNodes: maxNodes,
                 maxChars: maxChars,
@@ -556,7 +557,8 @@ public final class RpcRouter {
         }
 
         let timeoutMs = (ctx.params["timeout_ms"] as? NSNumber)?.intValue ?? 10000
-        let stallMs = (ctx.params["stall_ms"] as? NSNumber)?.intValue ?? 5000
+        let defaultStallMs = (until == "idle") ? 5000 : 0
+        let stallMs = (ctx.params["stall_ms"] as? NSNumber)?.intValue ?? defaultStallMs
 
         if until == "human_idle" {
             let idleMs = (ctx.params["idle_ms"] as? NSNumber)?.intValue ?? 3000
@@ -600,7 +602,7 @@ public final class RpcRouter {
         if until == "file_change" && !hasTarget {
             let synthetic = CanonicalTarget(bundleId: "", name: "", appPath: "", pid: 0)
             let waitRes = try driver.waitForEvent(
-                target: synthetic, until: until, timeoutMs: timeoutMs, stallMs: stallMs, watchFile: watchFile, textNeedle: textNeedle, cancelFlag: ctx.isCancelled
+                target: synthetic, until: until, timeoutMs: timeoutMs, stallMs: stallMs, watchFile: watchFile, textNeedle: textNeedle, keepA11y: ctx.guards.keepA11y, cancelFlag: ctx.isCancelled
             )
             var out = waitRes.toDict()
             out["ok"] = true
@@ -612,7 +614,7 @@ public final class RpcRouter {
         ctx.targetWindowId = winInfo.windowId
 
         let waitRes = try driver.waitForEvent(
-            target: resolved, until: until, timeoutMs: timeoutMs, stallMs: stallMs, watchFile: watchFile, textNeedle: textNeedle, cancelFlag: ctx.isCancelled
+            target: resolved, until: until, timeoutMs: timeoutMs, stallMs: stallMs, watchFile: watchFile, textNeedle: textNeedle, keepA11y: ctx.guards.keepA11y, cancelFlag: ctx.isCancelled
         )
         var out = waitRes.toDict()
         out["ok"] = true
@@ -661,8 +663,21 @@ public final class RpcRouter {
         let langs = (ctx.params["languages"] as? [String]) ?? ["en-US", "zh-Hans"]
         let keepImage = (ctx.params["keep_image"] as? Bool) ?? false
         let minConf = (ctx.params["min_confidence"] as? NSNumber)?.doubleValue ?? 0.35
+        let query = ctx.params["query"] as? String
+        let offset = max(0, (ctx.params["offset"] as? NSNumber)?.intValue ?? 0)
+        let maxBlocks = max(1, (ctx.params["max_blocks"] as? NSNumber)?.intValue ?? 80)
+        let maxChars = max(512, (ctx.params["max_chars"] as? NSNumber)?.intValue ?? 6800)
         try VisionValidation.validateMinConfidence(minConf)
-        let (target, ocr) = try driver.ocrWindow(target: ctx.targetQuery, languages: langs, keepImage: keepImage, minConfidence: minConf)
+        let (target, ocr) = try driver.ocrWindow(
+            target: ctx.targetQuery,
+            languages: langs,
+            keepImage: keepImage,
+            minConfidence: minConf,
+            query: query,
+            offset: offset,
+            maxBlocks: maxBlocks,
+            maxChars: maxChars
+        )
         ctx.targetPid = target.pid
         ctx.targetWindowId = target.windowId
         var out = ocr.toDict()
@@ -731,12 +746,15 @@ public final class RpcRouter {
         }
 
         do {
+            let preferredScope = resolved.windowId.map { snapshots.currentScope(pid: resolved.pid, windowId: $0) } ?? "window"
+            let captureScope = (preferredScope == "web") ? "web_auto" : "window"
             let raw = try driver.captureRawTree(
-                target: targetQ, scope: "window", scopeHandle: nil, offset: 0,
+                target: targetQ, scope: captureScope, scopeHandle: nil, offset: 0,
                 visitBudget: 12000, maxDepth: 64, includeBounds: false, keepA11y: guards.keepA11y
             )
+            let effectiveScope = (captureScope == "web_auto" && raw.root.shortRole == "web") ? "web" : "window"
             let snap = snapshots.render(
-                capture: raw, wantDiff: baseRev != nil, baseRev: baseRev, scoped: false, query: nil,
+                capture: raw, wantDiff: baseRev != nil, baseRev: baseRev, scoped: false, scope: effectiveScope, query: nil,
                 maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: false
             )
             out["target"] = raw.target.toDict()

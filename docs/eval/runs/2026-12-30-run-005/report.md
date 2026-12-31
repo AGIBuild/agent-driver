@@ -21,14 +21,14 @@
 
 | Scenario | Ver | Result | Steps (Budget) | Op Stdout | Disc Stdout | p50 ms | Judge (/8) | Notes |
 | --- | :---: | :---: | :---: | ---: | ---: | ---: | :---: | --- |
-| **S0** Preflight, Cold Start & TCC Survival | v1 | **PASS** | 3 (`<=4`) | 587 | 5,752 | 47.2 | 8/8 | daemon stop 等待旧 PID 退出 (ESRCH) + socket inode 归属防护 |
-| **S1** Background Semantic Loop & Split Close-Sheet | v1 | **PASS** | 7 (`<=8`) | 3,470 | 5,752 | 175.8 | 8/8 | anchorAtWaitStart: true 彻底修复 CAP-TARGET-SYNC：menu File > New 一步同步新窗 19721，省 1 步且含末尾终检 |
-| **S2** Fault Injection & Single-Step Self-Recovery | v1 | **PASS** | 6 (`<=6`) | 3,270 | 5,752 | 23.5 | 8/8 | stale_ref 单步自愈 27.0ms，-32001/-32006 16-20ms 拦截 |
-| **S3** Cross-App Clipboard & Focus Guard | v1 | **PASS** | 7 (`<=7`) | 14,587 | 5,752 | 133.0 | 8/8 | paste --return-diff 从 2,748ms 骤降至 363ms (-86.8%)；Executor 在预算内多执行了 1 次末尾全量 windows 自检 (+5,776 chars) |
-| **S4** Multi-Display & Electron Read-Only Probe | v1 | **PASS** | 4 (`<=4`) | 9,465 | 5,752 | 122.8 | 8/8 | SnapshotEngine 预留页脚预算 + 兄弟 AXIdentifier 防冲突 + 折叠组不丢子树，Slack 快照 7,483 chars |
-| **S5** kqueue File Wait & Idempotency Deduplication | v1 | **PASS** | 5 (`<=5`) +2 td | 2,576 | 5,752 | 127.2 | 8/8 | kqueue 支持原子保存 (.delete/.revoke) 且 FD 交由 cancelHandler 关闭，写后 10.1ms 唤醒，幂等重放 18ms |
-| **S6** Phase 3 Opt-in Local Vision & Pre-TCC Path Security | v1 | **PASS** | 5 (`<=5`) | 1,115 | 5,752 | 16.1 | 8/8 | VisionValidation 单一事实源 + 悬空符号链接拦截 + nan/inf 防 SIGABRT + openat(0600)/renameat |
-| **S7** Kill-Switch, Graceful Shutdown & Log Hygiene | v1 | **PASS** | 3 (`<=3`) | 119 | 2,542 | 15.2 | 8/8 | 持久 DarwinAXRunLoop 零 GCD 阻塞、按 (pid, attr) 精准还原 AX、651 行日志零明文 |
+| **S0** Preflight, Cold Start & TCC Survival | v1 | **PASS** | 3 (`<=4`) | 587 | 5,752 | 47.2 | 8/8 | daemon stop waits for old PID exit (ESRCH) + socket inode ownership guard |
+| **S1** Background Semantic Loop & Split Close-Sheet | v1 | **PASS** | 7 (`<=8`) | 3,470 | 5,752 | 175.8 | 8/8 | anchorAtWaitStart: true fixed CAP-TARGET-SYNC: menu File > New synced new window 19721 in 1 step |
+| **S2** Fault Injection & Single-Step Self-Recovery | v1 | **PASS** | 6 (`<=6`) | 3,270 | 5,752 | 23.5 | 8/8 | Single-step stale_ref recovery in 27.0ms; -32001/-32006 rejected in 16-20ms |
+| **S3** Cross-App Clipboard & Focus Guard | v1 | **PASS** | 7 (`<=7`) | 14,587 | 5,752 | 133.0 | 8/8 | paste --return-diff dropped from 2,748ms to 363ms (-86.8%); Executor ran an extra final windows check within budget (+5,776 chars) |
+| **S4** Multi-Display & Electron Read-Only Probe | v1 | **PASS** | 4 (`<=4`) | 9,465 | 5,752 | 122.8 | 8/8 | SnapshotEngine footer budget reservation + sibling AXIdentifier collision guard + wrapper child retention; Slack snapshot 7,483 chars |
+| **S5** kqueue File Wait & Idempotency Deduplication | v1 | **PASS** | 5 (`<=5`) +2 td | 2,576 | 5,752 | 127.2 | 8/8 | kqueue atomic save (.delete/.revoke) with cancelHandler FD close, 10.1ms wake after write, 18ms idempotent replay |
+| **S6** Phase 3 Opt-in Local Vision & Pre-TCC Path Security | v1 | **PASS** | 5 (`<=5`) | 1,115 | 5,752 | 16.1 | 8/8 | Single-source VisionValidation + dangling symlink block + nan/inf SIGABRT guard + openat(0600)/renameat |
+| **S7** Kill-Switch, Graceful Shutdown & Log Hygiene | v1 | **PASS** | 3 (`<=3`) | 119 | 2,542 | 15.2 | 8/8 | Persistent DarwinAXRunLoop with zero GCD blocking, per-(pid, attr) AX restore, 651 log lines zero plaintext |
 
 ## 3. Highlights
 

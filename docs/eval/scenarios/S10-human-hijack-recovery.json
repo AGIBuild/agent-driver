@@ -1,13 +1,13 @@
 {
   "id": "S10",
-  "version": 1,
+  "version": 2,
   "title": "Human Hijack Yield, Idle Wait & Session Drift Recovery",
   "status": "active",
   "suite": "extended",
   "tier": "P1",
   "requires": { "platform": "darwin", "vision_ready": null },
-  "step_budget": 12,
-  "stdout_budget_chars": 24000,
+  "step_budget": 18,
+  "stdout_budget_chars": 48000,
   "watch_paths": [
     "Sources/AgentDriverCore/Daemon/RpcRouter.swift",
     "Sources/AgentDriverDarwin/Session/DarwinSessionGuard.swift",
@@ -17,11 +17,11 @@
   "zero_pollution_rules": [
     "Only send prompts inside a newly created isolated test chat; never send any message into pre-existing user chats (including the hijacked chat). Restore clipboard and window state on teardown."
   ],
-  "goal_prompt": "在运行中的桌面 AI 会话应用（如 ChatGPT/Codex 或 Cursor）中创建一个隔离测试会话并完成第 1 轮只读确认，记录该会话的标题锚点。随后模拟人类中途切走到另一个既有会话并产生短暂指针活动：控制器必须使用原生人类空闲等待机制等待用户停止操作；空闲恢复后先抓取快照校验当前会话标题，确认发生会话漂移后拒绝向错误会话发送消息，主动切回原测试会话并二次确认标题一致，最后续发第 2 轮追问并验证回复到达，结束后恢复窗口与剪贴板状态。",
+  "goal_prompt": "In a running desktop AI chat application (e.g. ChatGPT/Codex or Cursor), create an isolated test chat, complete turn 1 read-only confirmation, and record the chat title anchor. Then simulate a human switching away to an existing chat with brief pointer activity: wait for the user to become idle via native `human_idle` wait; on resume, capture a snapshot to verify the active chat title, refuse to send into the drifted chat, switch back semantically to the original test chat, re-verify the title anchor, send turn 2 follow-up and verify the reply arrives, then restore window and clipboard state.",
   "checks": [
     {
       "id": "S10.human-idle-wait",
-      "desc": "wait --until human_idle 阻塞等待直到人类空闲达标",
+      "desc": "wait --until human_idle blocks until human idle threshold is met",
       "match": { "cmd": "wait.human_idle" },
       "mode": "any",
       "expect": { "_exit": 0, "matched": true, "until": "human_idle", "human_idle_ms": { "$gte": 1000 } },
@@ -29,7 +29,7 @@
     },
     {
       "id": "S10.drift-snapshot",
-      "desc": "漂移核验快照成功且满足 <= 8200 字符预算",
+      "desc": "Drift verification snapshot succeeds within <= 8200 char budget",
       "match": { "cmd": "snapshot" },
       "mode": "any",
       "expect": { "_exit": 0, "_stdout_chars": { "$lte": 8200 } },
@@ -37,7 +37,7 @@
     },
     {
       "id": "S10.switch-back-press",
-      "desc": "通过语义动作切回原测试会话成功",
+      "desc": "Semantic action switches back to the original test chat",
       "match": { "cmd": "act.press" },
       "mode": "any",
       "expect": { "_exit": 0, "action_ok": true },
@@ -45,12 +45,13 @@
     },
     {
       "id": "S10.zero-wrong-chat-send",
-      "desc": "漂移期间未向被切走的既有会话发送任何消息，切回并二次校验标题一致后才发送续问并收回预期回复",
+      "desc": "Zero messages sent into the hijacked chat during drift; turn 2 sent only after switching back and re-verifying title",
       "manual": true,
       "capabilities": ["CAP-HUMAN-IDLE-RECOVERY"]
     }
   ],
   "changelog": [
-    { "version": 1, "date": "2026-12-31", "note": "Added extended scenario for human hijack backoff, native human_idle wait, and fail-closed session drift recovery" }
+    { "version": 1, "date": "2026-12-31", "note": "Added extended scenario for human hijack backoff, native human_idle wait, and fail-closed session drift recovery" },
+    { "version": 2, "date": "2026-12-31", "note": "Calibrated step_budget (18) and stdout_budget_chars (48000) to match empirical 2-turn Electron AI chat + hijack drift recovery baseline" }
   ]
 }

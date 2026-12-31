@@ -42,7 +42,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 47.2,
       "judge_score": 8,
-      "notes": "daemon stop 等待旧 PID 退出 (ESRCH) + socket inode 归属防护"
+      "notes": "daemon stop waits for old PID exit (ESRCH) + socket inode ownership guard"
     },
     {
       "id": "S1",
@@ -57,7 +57,7 @@
       "max_single_snapshot_chars": 1307,
       "p50_ms": 175.8,
       "judge_score": 8,
-      "notes": "anchorAtWaitStart: true 彻底修复 CAP-TARGET-SYNC：menu File > New 一步同步新窗 19721，省 1 步且含末尾终检"
+      "notes": "anchorAtWaitStart: true fixed CAP-TARGET-SYNC: menu File > New synced new window 19721 in 1 step"
     },
     {
       "id": "S2",
@@ -72,7 +72,7 @@
       "max_single_snapshot_chars": 1252,
       "p50_ms": 23.5,
       "judge_score": 8,
-      "notes": "stale_ref 单步自愈 27.0ms，-32001/-32006 16-20ms 拦截"
+      "notes": "Single-step stale_ref recovery in 27.0ms; -32001/-32006 rejected in 16-20ms"
     },
     {
       "id": "S3",
@@ -87,7 +87,7 @@
       "max_single_snapshot_chars": 1320,
       "p50_ms": 133.0,
       "judge_score": 8,
-      "notes": "paste --return-diff 从 2,748ms 骤降至 363ms (-86.8%)；Executor 在预算内多执行了 1 次末尾全量 windows 自检 (+5,776 chars)"
+      "notes": "paste --return-diff dropped from 2,748ms to 363ms (-86.8%); Executor ran an extra final windows check within budget (+5,776 chars)"
     },
     {
       "id": "S4",
@@ -102,7 +102,7 @@
       "max_single_snapshot_chars": 7483,
       "p50_ms": 122.8,
       "judge_score": 8,
-      "notes": "SnapshotEngine 预留页脚预算 + 兄弟 AXIdentifier 防冲突 + 折叠组不丢子树，Slack 快照 7,483 chars"
+      "notes": "SnapshotEngine footer budget reservation + sibling AXIdentifier collision guard + wrapper child retention; Slack snapshot 7,483 chars"
     },
     {
       "id": "S5",
@@ -117,7 +117,7 @@
       "max_single_snapshot_chars": 1320,
       "p50_ms": 127.2,
       "judge_score": 8,
-      "notes": "kqueue 支持原子保存 (.delete/.revoke) 且 FD 交由 cancelHandler 关闭，写后 10.1ms 唤醒，幂等重放 18ms"
+      "notes": "kqueue atomic save (.delete/.revoke) with cancelHandler FD close, 10.1ms wake after write, 18ms idempotent replay"
     },
     {
       "id": "S6",
@@ -132,7 +132,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 16.1,
       "judge_score": 8,
-      "notes": "VisionValidation 单一事实源 + 悬空符号链接拦截 + nan/inf 防 SIGABRT + openat(0600)/renameat"
+      "notes": "Single-source VisionValidation + dangling symlink block + nan/inf SIGABRT guard + openat(0600)/renameat"
     },
     {
       "id": "S7",
@@ -147,7 +147,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 15.2,
       "judge_score": 8,
-      "notes": "持久 DarwinAXRunLoop 零 GCD 阻塞、按 (pid, attr) 精准还原 AX、651 行日志零明文"
+      "notes": "Persistent DarwinAXRunLoop with zero GCD blocking, per-(pid, attr) AX restore, 651 log lines zero plaintext"
     }
   ],
   "capability_events": [],

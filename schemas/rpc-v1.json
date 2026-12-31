@@ -71,7 +71,7 @@
         },
         "ui.snapshot": {
           "description": "Capture compact @eN semantic Accessibility snapshot or incremental diff for a window.",
-          "params": { "target": "TargetQuery", "scope": "window|focused|menubar|@eN", "offset": "integer", "base_rev": "integer (optional)", "diff": "boolean", "query": "string", "max_nodes": "integer", "visit_budget": "integer", "max_depth": "integer", "max_chars": "integer", "max_val_chars": "integer", "include_bounds": "boolean", "keep_a11y": "boolean" }
+          "params": { "target": "TargetQuery", "scope": "window|web|focused|menubar|@eN", "offset": "integer", "base_rev": "integer (optional)", "diff": "boolean", "query": "string", "max_nodes": "integer", "visit_budget": "integer", "max_depth": "integer", "max_chars": "integer", "max_val_chars": "integer", "include_bounds": "boolean", "keep_a11y": "boolean" }
         },
         "ui.act": {
           "description": "Execute semantic action or untruncated read on a stable @eN ref with live role check, settle, and auto-diff.",
@@ -86,8 +86,8 @@
           "params": { "target": "TargetQuery", "path": "string[]", "return_diff": "boolean", "settle_ms": "integer", "idempotency_key": "string (optional)" }
         },
         "ui.wait": {
-          "description": "Event-driven wait via kqueue file watch or AX observer / text match.",
-          "params": { "target": "TargetQuery (optional for file_change)", "until": "ax_change|idle|text|file_change", "timeout_ms": "integer", "stall_ms": "integer", "watch_file": "string", "text": "string" }
+          "description": "Event-driven wait via kqueue file watch, AX observer / text match, or human HID idle.",
+          "params": { "target": "TargetQuery (optional for file_change/human_idle)", "until": "ax_change|idle|text|file_change|human_idle", "timeout_ms": "integer", "stall_ms": "integer (default 5000 for idle; disabled for text unless explicitly set)", "idle_ms": "integer (for human_idle)", "watch_file": "string", "text": "string", "keep_a11y": "boolean" }
         },
         "adapter.list": {
           "description": "Phase 2: List registered allowlisted in-process adapters.",
@@ -98,12 +98,12 @@
           "params": { "name": "string", "target": "TargetQuery (optional)", "args": "object (optional)", "idempotency_key": "string (optional)" }
         },
         "vision.capture": {
-          "description": "Phase 3 (Opt-in): Single-window ScreenCaptureKit capture (requires Screen Recording TCC).",
+          "description": "Phase 3 (Opt-in): Single-window ScreenCaptureKit capture (0600 permissions, requires Screen Recording TCC).",
           "params": { "target": "TargetQuery", "format": "png|jpeg", "output_path": "string (optional, allowlisted)", "max_dim": "integer (256..4096)" }
         },
         "vision.ocr": {
-          "description": "Phase 3 (Opt-in): Local Apple Vision OCR producing @oN refs with window bounds and screen click_xy centers.",
-          "params": { "target": "TargetQuery", "languages": "string[] (default [en-US, zh-Hans])", "keep_image": "boolean", "min_confidence": "number (0..1)" }
+          "description": "Phase 3 (Opt-in): Context-budgeted local Apple Vision OCR producing @oN refs with window bounds and screen click_xy centers.",
+          "params": { "target": "TargetQuery", "languages": "string[] (default [en-US, zh-Hans])", "keep_image": "boolean", "min_confidence": "number (0..1)", "query": "string (optional)", "offset": "integer (default 0)", "max_blocks": "integer (default 80)", "max_chars": "integer (default 6800)" }
         }
       }
     }

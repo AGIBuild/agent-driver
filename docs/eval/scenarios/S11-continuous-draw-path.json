@@ -17,11 +17,11 @@
   "zero_pollution_rules": [
     "Only draw inside an isolated temporary HTML5 canvas window whose file starts with /tmp/agent-driver-eval-; close that temporary window and remove the temporary file on teardown."
   ],
-  "goal_prompt": "打开一个临时本地 HTML5 Canvas 窗口（路径以 /tmp/agent-driver-eval- 开头，页面标题实时记录 pointerdown/pointermove/pointerup 次数与笔画外接框）：(a) 先传入超出 [0, 1] 范围的归一化路径坐标，确认连续绘制接口在注入任何输入前即返回配置错误；(b) 再使用归一化窗口坐标与平滑插值一次性连续绘制闭合五角星轨迹；(c) 查询窗口列表确认画布完整接收到单次落笔、连续移动与抬笔事件；若本机具备视觉能力，额外对画布抓图验证笔画落地；最后关闭临时窗口并删除临时文件。",
+  "goal_prompt": "Open a temporary local HTML5 Canvas window (file path starting with `/tmp/agent-driver-eval-`, page title reporting live `pointerdown`/`pointermove`/`pointerup` counts and stroke bounding box): (a) first pass out-of-range normalized path coordinates outside [0, 1] and confirm a pre-injection config error; (b) draw a closed 5-point star in one smooth continuous stroke using normalized window coordinates; (c) query windows to confirm the canvas received `down=1` continuous move and pointerup telemetry; if Vision is ready on this host, capture the canvas to verify the rendered stroke; finally close the temporary window and delete the temporary file.",
   "checks": [
     {
       "id": "S11.invalid-norm-rejected",
-      "desc": "越界归一化路径坐标前置返回 -32001",
+      "desc": "Out-of-range normalized path coordinates fail closed with -32001",
       "match": { "cmd": "input.draw_path" },
       "mode": "any",
       "expect": { "code": -32001, "_exit": 1 },
@@ -29,7 +29,7 @@
     },
     {
       "id": "S11.draw-path-ok",
-      "desc": "归一化坐标 draw_path 平滑连续绘制返回成功",
+      "desc": "Normalized draw_path smooth continuous stroke succeeds",
       "match": { "cmd": "input.draw_path", "argv_has": ["--coord-space", "normalized"] },
       "mode": "any",
       "expect": { "_exit": 0, "ok": true, "method_used": "cg_draw_path" },
@@ -37,7 +37,7 @@
     },
     {
       "id": "S11.canvas-telemetry",
-      "desc": "画布标题回报连续落笔遥测（down=1）",
+      "desc": "Canvas title reports single continuous stroke telemetry (down=1)",
       "match": { "cmd": "windows" },
       "mode": "any",
       "expect": { "_exit": 0, "_stdout_text": { "$contains": "down=1," } },
@@ -45,7 +45,7 @@
     },
     {
       "id": "S11.vision-verify",
-      "desc": "开启本地视觉时可抓取画布截图验证笔画落地",
+      "desc": "When Vision is ready, captures canvas screenshot verifying rendered stroke",
       "when": { "vision_ready": true },
       "match": { "cmd": "vision.capture" },
       "mode": "any",
@@ -54,7 +54,7 @@
     },
     {
       "id": "S11.bbox-accuracy",
-      "desc": "多屏（含负坐标）下绘制外接框与归一化比例计算值误差 <= 2 px，且无残留按键或鼠标按下",
+      "desc": "Rendered bounding box matches normalized calculation within <= 2 px across multi-display negative coords with zero stuck inputs",
       "manual": true,
       "capabilities": ["CAP-DRAW-PATH-COORDS"]
     }

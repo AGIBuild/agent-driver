@@ -1,0 +1,74 @@
+{
+  "id": "S12",
+  "version": 1,
+  "title": "Web-First SPA Hardening: Live Discovery, web.probe, --scope web, XPC NSOpenPanel & Slow-Load Wait",
+  "status": "active",
+  "suite": "extended",
+  "tier": "P1",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 18,
+  "stdout_budget_chars": 36000,
+  "watch_paths": [
+    "Sources/AgentDriverDarwin/Window/DarwinAppWindowService.swift",
+    "Sources/AgentDriverDarwin/Accessibility/DarwinAXHelpers.swift",
+    "Sources/AgentDriverDarwin/Adapters/DarwinAdapterRegistry.swift",
+    "Sources/AgentDriverDarwin/Input/DarwinInput.swift",
+    "Sources/AgentDriverDarwin/Events/DarwinEventWaiter.swift",
+    "Sources/AgentDriverCore/Engine/SnapshotEngine.swift"
+  ],
+  "zero_pollution_rules": [
+    "Launch an isolated browser profile under /tmp/agent-driver-eval-web-profile and serve local test files from /tmp/agent-driver-eval-web/; address the isolated browser strictly by --pid <isolated_pid> if another browser instance is already running, and never modify pre-existing user browser tabs. Quit ONLY the isolated browser PID, stop the temporary HTTP server, and delete all /tmp/agent-driver-eval-* files on teardown."
+  ],
+  "goal_prompt": "With the daemon already running and WITHOUT restarting it, launch an isolated local Google Chrome instance (addressed strictly by `--pid <isolated_pid>` if another Chrome instance is running) pointed at the test SPA under `/tmp/agent-driver-eval-web/` (containing a controlled form with HTML `id` attributes and `role=\"alert\"`/`role=\"status\"` live regions, a 25+ row HTML table, a 6-second slow async endpoint, and an `<input type=\"file\">` upload control): (a) call `apps` and `adapter exec --name web.probe` to confirm live browser discovery without `daemon restart` and retrieve URL/tabs/AXWebArea readiness; (b) run `snapshot --scope web` to verify browser chrome is omitted and the HTML table has no duplicate `AXColumn` bloat; (c) trigger a validation error and confirm form `@eN` refs stay in incremental `--diff` mode with live status text included; (d) trigger the 6-second slow async endpoint and run `wait --until text --timeout-ms 12000` (without overriding `--stall-ms`) confirming zero false `stalled` errors; (e) click `<input type=\"file\">` to open native `NSOpenPanel`, use `cmd+shift+g` + path typing + Return to upload `/tmp/agent-driver-eval-web/artifact.txt`, and verify backend SHA-256 matches; (f) quit only the isolated browser PID and remove all temporary files.",
+  "checks": [
+    {
+      "id": "S12.live-app-discovered",
+      "desc": "Discovers newly launched browser without daemon restart",
+      "match": { "cmd": "apps" },
+      "mode": "any",
+      "expect": { "_exit": 0, "ok": true, "_stdout_text": { "$contains": "Google Chrome" } },
+      "capabilities": ["CAP-WEB-HARDENING"]
+    },
+    {
+      "id": "S12.web-probe-ok",
+      "desc": "web.probe returns active AXWebArea, URL, and recommended tier",
+      "match": { "cmd": "adapter.web.probe" },
+      "mode": "any",
+      "expect": { "_exit": 0, "ok": true, "web_area_found": true, "recommended_tier": "ax_semantic" },
+      "capabilities": ["CAP-WEB-HARDENING"]
+    },
+    {
+      "id": "S12.scope-web-compact",
+      "desc": "snapshot --scope web omits browser chrome and stays <= 8200 chars",
+      "match": { "cmd": "snapshot", "argv_has": ["--scope", "web"] },
+      "mode": "any",
+      "expect": { "_exit": 0, "ok": true, "_stdout_chars": { "$lte": 8200 } },
+      "capabilities": ["CAP-SNAP-BUDGET", "CAP-WEB-HARDENING"]
+    },
+    {
+      "id": "S12.slow-text-wait-no-stall",
+      "desc": "Slow (>5s) wait --until text matches without false stalled error",
+      "match": { "cmd": "wait.text" },
+      "mode": "any",
+      "expect": { "_exit": 0, "ok": true, "matched": true, "elapsed_ms": { "$gte": 5200 } },
+      "capabilities": ["CAP-WEB-HARDENING"]
+    },
+    {
+      "id": "S12.xpc-sheet-hotkey-ok",
+      "desc": "cmd+shift+g inside NSOpenPanel XPC sheet uses hid_sheet_key",
+      "match": { "cmd": "input.hotkey", "argv_has": ["--keys", "cmd+shift+g"] },
+      "mode": "any",
+      "expect": { "_exit": 0, "ok": true, "method_used": "hid_sheet_key" },
+      "capabilities": ["CAP-WEB-HARDENING"]
+    },
+    {
+      "id": "S12.table-and-upload-verified",
+      "desc": "HTML table has no duplicate AXColumn nodes, form error keeps diff refs stable, and uploaded file matches artifact.txt",
+      "manual": true,
+      "capabilities": ["CAP-WEB-HARDENING"]
+    }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-31", "note": "Added extended Web-First SPA hardening scenario covering live app discovery, web.probe, --scope web, AXColumn pruning, AXDOMIdentifier stability, slow wait --text, and XPC NSOpenPanel routing" }
+  ]
+}

@@ -16,12 +16,12 @@
   "zero_pollution_rules": [
     "Strictly read-only; do not mutate any user app. Delete any test capture files in /tmp after verification."
   ],
-  "goal_prompt": "先确认本机是否具备本地视觉能力。若不具备，验证截图与 OCR 都被安全拒绝并给出可执行的授权指引；若具备，对一个后台或被遮挡的窗口做无焦点截图与本地 OCR。两种情况下都要尝试把截图写到一个会逃逸出 /tmp 的路径，确认被拒绝。",
+  "goal_prompt": "First check whether local Vision is ready on this host. If not ready, verify capture and OCR fail closed with actionable permission guidance; if ready, run a focus-free single-window capture and local OCR on a background or occluded window. In both cases, attempt to write a capture to a path escaping `/tmp` and confirm rejection.",
   "checks": [
-    { "id": "S6.escape-rejected", "desc": "逃逸路径返回 -32001", "match": { "cmd": "vision.capture", "argv_has": ["--out"] }, "mode": "any", "expect": { "code": -32001 }, "capabilities": ["CAP-CLI-STRICT", "CAP-SECURITY-BOUNDARIES"] },
-    { "id": "S6.fail-closed", "desc": "无授权时返回 -32004 与 grant 指引", "when": { "vision_ready": false }, "match": { "cmd": "vision.*" }, "mode": "any", "expect": { "code": -32004, "hint": { "$contains": "grant --with-vision" } } },
-    { "id": "S6.ocr-refs", "desc": "OCR 返回 @oN 文本块", "when": { "vision_ready": true }, "match": { "cmd": "vision.ocr" }, "mode": "any", "expect": { "_stdout_text": { "$contains": "@o1" } } },
-    { "id": "S6.capture-perms", "desc": "截图文件存在且权限 0600", "when": { "vision_ready": true }, "manual": true }
+    { "id": "S6.escape-rejected", "desc": "Path traversal output path returns -32001", "match": { "cmd": "vision.capture", "argv_has": ["--out"] }, "mode": "any", "expect": { "code": -32001 }, "capabilities": ["CAP-CLI-STRICT", "CAP-SECURITY-BOUNDARIES"] },
+    { "id": "S6.fail-closed", "desc": "Without Screen Recording TCC, returns -32004 with grant hint", "when": { "vision_ready": false }, "match": { "cmd": "vision.*" }, "mode": "any", "expect": { "code": -32004, "hint": { "$contains": "grant --with-vision" } } },
+    { "id": "S6.ocr-refs", "desc": "OCR returns @oN text blocks", "when": { "vision_ready": true }, "match": { "cmd": "vision.ocr" }, "mode": "any", "expect": { "_stdout_text": { "$contains": "@o1" } } },
+    { "id": "S6.capture-perms", "desc": "Captured screenshot file exists with 0600 permissions", "when": { "vision_ready": true }, "manual": true }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario with pre-TCC traversal assertion" },

@@ -126,13 +126,23 @@ public final class DarwinAdapterRegistry {
                 )
                 if DarwinAXHelpers.isLikelyAxBlind(raw) {
                     _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
-                    let warmupDeadline = Date().addingTimeInterval(0.6)
+                    let isElectron = DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: resolved.appPath, bundleId: resolved.bundleId)
+                    let warmupSec = isElectron ? 3.5 : 0.8
+                    let warmupStart = Date()
+                    let warmupDeadline = warmupStart.addingTimeInterval(warmupSec)
+                    var retriedEnable = false
                     while Date() < warmupDeadline && DarwinAXHelpers.isLikelyAxBlind(raw) {
-                        Thread.sleep(forTimeInterval: 0.1)
-                        raw = self.ax.captureSemanticTree(
-                            rootEl: axWin, target: resolved, windowState: winInfo.state, offset: 0,
-                            visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
-                        )
+                        Thread.sleep(forTimeInterval: 0.15)
+                        if !retriedEnable && Date().timeIntervalSince(warmupStart) >= 1.2 {
+                            retriedEnable = true
+                            _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
+                        }
+                        if let refreshedWin = self.appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
+                            raw = self.ax.captureSemanticTree(
+                                rootEl: refreshedWin, target: resolved, windowState: winInfo.state, offset: 0,
+                                visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
+                            )
+                        }
                     }
                 }
                 exposedChildren = raw.visitedNodes
@@ -148,6 +158,118 @@ public final class DarwinAdapterRegistry {
                 "bounds": winInfo.bounds.toDict(),
                 "display_id": winInfo.displayId,
                 "sampled_ax_nodes": exposedChildren,
+                "sample_budget": sampleBudget,
+                "ax_blind_suspected": axBlind,
+                "self_enabled_a11y": self.ax.exportSelfEnabledPids().contains(resolved.pid),
+                "recommended_tier": axBlind ? "vision_ocr" : "ax_semantic"
+            ]
+        }
+
+        register(AdapterDescriptor(
+            name: "web.probe",
+            summary: "Read-only browser/web-app probe returning active URL, tabs, AXWebArea readiness, and attached sheets.",
+            isMutating: false,
+            requiresTarget: true,
+            usage: "agent-driver adapter exec --name web.probe --app <browser>"
+        )) { [unowned self] target, _, _, guards in
+            guard let tq = target else {
+                throw DriverError(.config, "web.probe requires a target (--app <name|bundle_id> or --pid <pid>).")
+            }
+            let (resolved, winInfo) = try self.appWindows.resolveWindow(tq)
+            let appEl = AXUIElementCreateApplication(resolved.pid)
+            AXUIElementSetMessagingTimeout(appEl, 1.0)
+            self.ax.ensureEnhancedA11yIfNeeded(
+                pid: resolved.pid,
+                appEl: appEl,
+                bundleId: resolved.bundleId,
+                appPath: resolved.appPath,
+                keepA11y: guards.keepA11y
+            )
+
+            let sampleBudget = 200
+            var axTitle = winInfo.title
+            var webAreaFound = false
+            var webTitle = ""
+            var webUrl = ""
+            var webLoaded = false
+            var sampledNodes = 0
+            var axBlind = true
+            var tabs: [[String: Any]] = []
+            var hasSheet = false
+            var sheetIds: [Int] = []
+
+            if let axWin = self.appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
+                if axTitle.isEmpty { axTitle = self.ax.stringAttr(axWin, kAXTitleAttribute) ?? "" }
+                hasSheet = self.ax.hasAttachedSheetOrDialog(axWin)
+                sheetIds = Array(self.ax.attachedSheetWindowIds(for: axWin)).sorted()
+                tabs = self.ax.collectBrowserTabs(in: axWin)
+
+                var webArea = self.ax.findActiveWebArea(in: axWin)
+                if webArea == nil {
+                    let lowerBid = resolved.bundleId.lowercased()
+                    let isBrowser = DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: resolved.appPath, bundleId: resolved.bundleId)
+                        || lowerBid.contains("safari")
+                        || lowerBid.contains("firefox")
+                    // Enable accessibility once upfront, then poll with early exit as soon as the renderer attaches AXWebArea.
+                    _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
+                    let waitSec = isBrowser ? 4.0 : 0.8
+                    let waitStart = Date()
+                    let deadline = waitStart.addingTimeInterval(waitSec)
+                    var retriedEnable = false
+                    while Date() < deadline && webArea == nil {
+                        if let refreshed = self.appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
+                            webArea = self.ax.findActiveWebArea(in: refreshed)
+                            if webArea != nil {
+                                tabs = self.ax.collectBrowserTabs(in: refreshed)
+                                break
+                            }
+                        }
+                        if !retriedEnable && Date().timeIntervalSince(waitStart) >= 1.5 {
+                            retriedEnable = true
+                            _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
+                        }
+                        Thread.sleep(forTimeInterval: 0.15)
+                    }
+                }
+
+                if let wa = webArea {
+                    webAreaFound = true
+                    webTitle = DarwinAXHelpers.cleanLabel(self.ax.stringAttr(wa, kAXTitleAttribute))
+                    webUrl = self.ax.urlString(of: wa) ?? self.ax.findAddressBarValue(in: axWin) ?? ""
+                    webLoaded = self.ax.boolAttr(wa, "AXLoaded") ?? true
+                    let raw = self.ax.captureSemanticTree(
+                        rootEl: wa, target: resolved, windowState: winInfo.state, offset: 0,
+                        visitBudget: sampleBudget, maxDepth: 10, includeBounds: false
+                    )
+                    sampledNodes = raw.visitedNodes
+                    axBlind = DarwinAXHelpers.isLikelyAxBlind(raw)
+                } else {
+                    webUrl = self.ax.findAddressBarValue(in: axWin) ?? ""
+                    let raw = self.ax.captureSemanticTree(
+                        rootEl: axWin, target: resolved, windowState: winInfo.state, offset: 0,
+                        visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
+                    )
+                    sampledNodes = raw.visitedNodes
+                    axBlind = DarwinAXHelpers.isLikelyAxBlind(raw)
+                }
+            }
+
+            return [
+                "target": resolved.toDict(),
+                "window_title": axTitle,
+                "window_state": winInfo.state,
+                "occlusion_ratio": winInfo.occlusionRatio,
+                "bounds": winInfo.bounds.toDict(),
+                "display_id": winInfo.displayId,
+                "web_area_found": webAreaFound,
+                "web_title": webTitle,
+                "url": webUrl,
+                "web_loaded": webLoaded,
+                "tabs": tabs,
+                "tab_count": tabs.count,
+                "has_attached_sheet": hasSheet,
+                "attached_sheet_window_ids": sheetIds,
+                "sampled_ax_nodes": sampledNodes,
                 "sample_budget": sampleBudget,
                 "ax_blind_suspected": axBlind,
                 "self_enabled_a11y": self.ax.exportSelfEnabledPids().contains(resolved.pid),

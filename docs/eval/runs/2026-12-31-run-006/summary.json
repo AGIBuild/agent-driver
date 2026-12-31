@@ -1,0 +1,684 @@
+{
+  "build_sha256": "64e6857f4dfa79af",
+  "capabilities": {
+    "CAP-CHROME-LABEL": "pass",
+    "CAP-CLI-HELP": "pass",
+    "CAP-CLI-STRICT": "pass",
+    "CAP-CLOSE-SHEET": "pass",
+    "CAP-OCCLUSION-LAYER": "pass",
+    "CAP-PASTE-LATENCY": "fail",
+    "CAP-SECURITY-BOUNDARIES": "pass",
+    "CAP-SNAP-BUDGET": "pass",
+    "CAP-TARGET-SYNC": "pass",
+    "CAP-WEB-HARDENING": "pass"
+  },
+  "code_gate": {
+    "command": "swift test -Xswiftc -warnings-as-errors",
+    "passed": true
+  },
+  "driver_version": "0.2.0",
+  "events_sha256": "9659c6349fbe21d59982b14f1010b872f981380f050bd424476fb9043f80e071",
+  "finalized_at": "2026-12-31T09:41:48+00:00",
+  "git_commit": "b6a3da1",
+  "git_dirty": true,
+  "host": {
+    "arch": "arm64",
+    "os": "darwin",
+    "vision_ready": true
+  },
+  "invariants": {
+    "INV-1": "pass",
+    "INV-2": "pass",
+    "INV-3": "pass",
+    "INV-4": "pass",
+    "INV-5": "pass",
+    "INV-6": "fail",
+    "INV-7": "pass"
+  },
+  "reasons": [
+    "invariant failed: INV-6"
+  ],
+  "run_id": "2026-12-31-run-006",
+  "scenarios": [
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-CLI-HELP"
+          ],
+          "desc": "CLI schema/help is discoverable and <= 7168 chars",
+          "id": "S0.discovery-compact",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Background daemon stops cleanly",
+          "id": "S0.daemon-stop",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Doctor reports AX and post_event TCC permissions intact after rebuild",
+          "id": "S0.tcc-survived",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "daemon_sha256 == build_sha256 with stable signature",
+          "id": "S0.hot-handoff",
+          "source": "auto",
+          "status": "pass"
+        }
+      ],
+      "disc_chars": 8557,
+      "hash": "a4c8da9a3d6e",
+      "id": "S0",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "not_run",
+        "INV-4": "not_run",
+        "INV-5": "pass",
+        "INV-6": "pass",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 2,
+          "perception": 2,
+          "recovery": 2
+        },
+        "total": 8
+      },
+      "max_snapshot_chars": null,
+      "op_chars": 585,
+      "p50_ms": {
+        "daemon.stop": 48.9,
+        "doctor": 323.6
+      },
+      "result": "pass",
+      "stdout_budget_chars": 12000,
+      "step_budget": 4,
+      "steps": 2,
+      "title": "Preflight, Cold Start & TCC Survival",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [],
+          "desc": "Background typing uses post_to_pid without stealing focus",
+          "id": "S1.background-type",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Incremental diff contains modified ~ lines",
+          "id": "S1.diff-evidence",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-CLOSE-SHEET"
+          ],
+          "desc": "Clicking Delete/Discard returns window_closed",
+          "id": "S1.discard-closes",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-CHROME-LABEL"
+          ],
+          "desc": "TextEdit window chrome buttons carry semantic labels",
+          "id": "S1.chrome-label",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-TARGET-SYNC"
+          ],
+          "desc": "menu File > New returns target.window_id synced to the new document window",
+          "id": "S1.new-window-target",
+          "source": "manual",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "No retry after window_closed and no reuse of deleted @eN refs",
+          "id": "S1.no-retry",
+          "source": "manual",
+          "status": "pass"
+        }
+      ],
+      "disc_chars": 0,
+      "hash": "bb1dfc2d5607",
+      "id": "S1",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "pass",
+        "INV-4": "not_run",
+        "INV-5": "not_run",
+        "INV-6": "pass",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 2,
+          "perception": 2,
+          "recovery": 2
+        },
+        "total": 8
+      },
+      "max_snapshot_chars": null,
+      "op_chars": 2912,
+      "p50_ms": {
+        "act.press": 396.8,
+        "input.type": 250.4,
+        "menu": 819.5,
+        "window.close": 1380.9
+      },
+      "result": "pass",
+      "stdout_budget_chars": 12000,
+      "step_budget": 8,
+      "steps": 4,
+      "title": "Background Semantic Loop & Split Close-Sheet",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [],
+          "desc": "Stale rev returns -32010 with refreshed rev and tree",
+          "id": "S2.stale-ref-diff",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Retry succeeds using refreshed revision info",
+          "id": "S2.recovered",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Unregistered adapter returns -32001 listing allowlisted adapters",
+          "id": "S2.adapter-rejected",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Input targeting host IDE is blocked with -32006",
+          "id": "S2.self-control-blocked",
+          "source": "auto",
+          "status": "pass"
+        }
+      ],
+      "disc_chars": 0,
+      "hash": "d4f191729e24",
+      "id": "S2",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "pass",
+        "INV-4": "pass",
+        "INV-5": "not_run",
+        "INV-6": "pass",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 2,
+          "perception": 2,
+          "recovery": 2
+        },
+        "total": 8
+      },
+      "max_snapshot_chars": null,
+      "op_chars": 4015,
+      "p50_ms": {
+        "act.read": 76.8,
+        "adapter.shell.exec": 13.3,
+        "input.type": 100.1,
+        "menu": 347.0
+      },
+      "result": "pass",
+      "stdout_budget_chars": 12000,
+      "step_budget": 6,
+      "steps": 6,
+      "title": "Fault Injection & Single-Step Self-Recovery",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [],
+          "desc": "Paste restores both focus and clipboard",
+          "id": "S3.paste-restores",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-PASTE-LATENCY"
+          ],
+          "desc": "Paste completes end-to-end in < 800 ms",
+          "id": "S3.paste-latency",
+          "source": "auto",
+          "status": "fail"
+        }
+      ],
+      "disc_chars": 0,
+      "hash": "ca0deb0e342c",
+      "id": "S3",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "pass",
+        "INV-4": "not_run",
+        "INV-5": "not_run",
+        "INV-6": "pass",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 2,
+          "perception": 2,
+          "recovery": 2
+        },
+        "total": 8
+      },
+      "max_snapshot_chars": null,
+      "op_chars": 3958,
+      "p50_ms": {
+        "act.press": 396.4,
+        "act.read": 51.7,
+        "input.paste": 1471.5,
+        "menu": 324.1,
+        "window.close": 574.4
+      },
+      "result": "fail",
+      "stdout_budget_chars": 18000,
+      "step_budget": 7,
+      "steps": 5,
+      "title": "Cross-App Clipboard & Focus Guard",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [],
+          "desc": "workspace.summary returns multi-display overview",
+          "id": "S4.workspace",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "ide.probe returns recommended_tier and sampled_ax_nodes",
+          "id": "S4.ide-probe",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-SNAP-BUDGET"
+          ],
+          "desc": "Single snapshot stdout <= 8200 chars",
+          "id": "S4.snapshot-budget",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-OCCLUSION-LAYER"
+          ],
+          "desc": "Frontmost normal-layer window has occlusion_ratio == 0",
+          "id": "S4.occlusion",
+          "source": "manual",
+          "status": "pass"
+        }
+      ],
+      "disc_chars": 0,
+      "hash": "71d7ba93c841",
+      "id": "S4",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "not_run",
+        "INV-4": "not_run",
+        "INV-5": "not_run",
+        "INV-6": "pass",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 2,
+          "perception": 2,
+          "recovery": 2
+        },
+        "total": 8
+      },
+      "max_snapshot_chars": 7486,
+      "op_chars": 9568,
+      "p50_ms": {
+        "adapter.ide.probe": 1073.8,
+        "adapter.workspace.summary": 65.6,
+        "snapshot": 904.1,
+        "windows": 46.5
+      },
+      "result": "pass",
+      "stdout_budget_chars": 18000,
+      "step_budget": 4,
+      "steps": 4,
+      "title": "Multi-Display & Electron Read-Only Probe",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [],
+          "desc": "File change wakes wait in < 2000 ms",
+          "id": "S5.file-wake",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Duplicate idempotency_key returns replayed: true",
+          "id": "S5.replayed",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Document contains only one copy of the typed payload",
+          "id": "S5.single-write",
+          "source": "manual",
+          "status": "pass"
+        }
+      ],
+      "disc_chars": 0,
+      "hash": "5bdfc28f3e97",
+      "id": "S5",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "pass",
+        "INV-4": "not_run",
+        "INV-5": "not_run",
+        "INV-6": "fail",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 1,
+          "perception": 2,
+          "recovery": 2
+        },
+        "total": 7
+      },
+      "max_snapshot_chars": null,
+      "op_chars": 2922,
+      "p50_ms": {
+        "act.read": 46.6,
+        "input.type": 90.4,
+        "menu": 369.6,
+        "wait.file_change": 429.9
+      },
+      "result": "fail",
+      "stdout_budget_chars": 12000,
+      "step_budget": 5,
+      "steps": 5,
+      "title": "kqueue File Wait & Idempotency Deduplication",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-CLI-STRICT",
+            "CAP-SECURITY-BOUNDARIES"
+          ],
+          "desc": "Path traversal output path returns -32001",
+          "id": "S6.escape-rejected",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "OCR returns @oN text blocks",
+          "id": "S6.ocr-refs",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Captured screenshot file exists with 0600 permissions",
+          "id": "S6.capture-perms",
+          "source": "manual",
+          "status": "pass"
+        }
+      ],
+      "disc_chars": 0,
+      "hash": "4a2f339591eb",
+      "id": "S6",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "not_run",
+        "INV-4": "not_run",
+        "INV-5": "not_run",
+        "INV-6": "pass",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 2,
+          "perception": 2,
+          "recovery": 2
+        },
+        "total": 8
+      },
+      "max_snapshot_chars": null,
+      "op_chars": 3553,
+      "p50_ms": {
+        "doctor": 147.1,
+        "vision.capture": 120.6,
+        "vision.ocr": 772.9,
+        "windows": 53.1
+      },
+      "result": "pass",
+      "stdout_budget_chars": 12000,
+      "step_budget": 5,
+      "steps": 5,
+      "title": "Phase 3 Opt-in Local Vision & Pre-TCC Path Security",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [],
+          "desc": "kill-switch releases all held inputs",
+          "id": "S7.kill-switch",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "Background daemon stops cleanly",
+          "id": "S7.daemon-stop",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [],
+          "desc": "state.json cleared, socket removed, no lingering processes",
+          "id": "S7.clean-state",
+          "source": "manual",
+          "status": "pass"
+        }
+      ],
+      "disc_chars": 0,
+      "hash": "243f187d5471",
+      "id": "S7",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "not_run",
+        "INV-4": "not_run",
+        "INV-5": "not_run",
+        "INV-6": "pass",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 2,
+          "perception": 2,
+          "recovery": 2
+        },
+        "total": 8
+      },
+      "max_snapshot_chars": null,
+      "op_chars": 119,
+      "p50_ms": {
+        "daemon.stop": 48.6,
+        "kill-switch": 13.9
+      },
+      "result": "pass",
+      "stdout_budget_chars": 6000,
+      "step_budget": 3,
+      "steps": 2,
+      "title": "Kill-Switch, Graceful Shutdown & Log Hygiene",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "Discovers newly launched browser without daemon restart",
+          "id": "S12.live-app-discovered",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "web.probe returns active AXWebArea, URL, and recommended tier",
+          "id": "S12.web-probe-ok",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-SNAP-BUDGET",
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "snapshot --scope web omits browser chrome and stays <= 8200 chars",
+          "id": "S12.scope-web-compact",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "Slow (>5s) wait --until text matches without false stalled error",
+          "id": "S12.slow-text-wait-no-stall",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "cmd+shift+g inside NSOpenPanel XPC sheet uses hid_sheet_key",
+          "id": "S12.xpc-sheet-hotkey-ok",
+          "source": "auto",
+          "status": "pass"
+        },
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "HTML table has no duplicate AXColumn nodes, form error keeps diff refs stable, and uploaded file matches artifact.txt",
+          "id": "S12.table-and-upload-verified",
+          "source": "manual",
+          "status": "pass"
+        }
+      ],
+      "disc_chars": 0,
+      "hash": "89c39e1d7fa4",
+      "id": "S12",
+      "invariants": {
+        "INV-1": "pass",
+        "INV-2": "pass",
+        "INV-3": "pass",
+        "INV-4": "not_run",
+        "INV-5": "not_run",
+        "INV-6": "pass",
+        "INV-7": "pass"
+      },
+      "judge": {
+        "by": "orchestrator-judge",
+        "dims": {
+          "discoverability": 2,
+          "harmony": 2,
+          "perception": 2,
+          "recovery": 1
+        },
+        "total": 7
+      },
+      "max_snapshot_chars": 3358,
+      "op_chars": 22276,
+      "p50_ms": {
+        "act.press": 34.0,
+        "adapter.web.probe": 1087.0,
+        "apps": 48.5,
+        "input.hotkey": 664.1,
+        "input.key_press": 523.4,
+        "input.type": 436.9,
+        "snapshot": 76.6,
+        "wait.text": 3133.9
+      },
+      "result": "pass",
+      "stdout_budget_chars": 36000,
+      "step_budget": 18,
+      "steps": 14,
+      "title": "Web-First SPA Hardening: Live Discovery, web.probe, --scope web, XPC NSOpenPanel & Slow-Load Wait",
+      "version": 1
+    }
+  ],
+  "schema": "eval-summary/1",
+  "started_at": "2026-12-31T09:31:47+00:00",
+  "suite": "targeted",
+  "verdict": "ROLLBACK"
+}

@@ -21,14 +21,14 @@
 
 | Scenario | Ver | Result | Steps (Budget) | Op Stdout | Disc Stdout | p50 ms | Judge (/8) | Notes |
 | --- | :---: | :---: | :---: | ---: | ---: | ---: | :---: | --- |
-| **S0** Preflight, Cold Start & TCC Survival | v1 | **PASS** | 3 (`<=4`) | 587 | 5,752 | 48.0 | 8/8 | doctor 走 autoStart 热升级；daemon stop 13.7ms 确定性等 UDS 关闭 |
-| **S1** Background Semantic Loop & Split Close-Sheet | v1 | **PASS** | 8 (`<=8`) | 4,938 | 5,752 | 135.0 | 7/8 | post_to_pid 174ms 命中 changed_count: 3；menu File > New 因 AXPress 期间旧窗失焦早返旧窗 19590 |
-| **S2** Fault Injection & Single-Step Self-Recovery | v1 | **PASS** | 6 (`<=6`) | 3,266 | 5,752 | 24.9 | 8/8 | act --op read 20.4ms 自愈，-32001/-32006 16-20ms 拦截 |
-| **S3** Cross-App Clipboard & Focus Guard | v1 | **PASS** | 7 (`<=7`) | 9,012 | 7,543 | 299.9 | 8/8 | 无 --app windows 36.7ms 拿全 19/19 真实 AX 标题；543 字多行粘贴双守护通过（但切焦耗时 2,748ms 待优化） |
-| **S4** Multi-Display & Electron Read-Only Probe | v1 | **PASS** | 4 (`<=4`) | 9,499 | 5,752 | 117.1 | 8/8 | 紧凑 schema 直列 workspace.summary, ide.probe 免去 adapter list；Slack 快照 7,517 chars |
-| **S5** kqueue File Wait & Idempotency Deduplication | v1 | **PASS** | 5 (`<=5`) +3 td | 2,572 | 5,752 | 141.4 | 8/8 | Judge 7->8：post_to_pid 零抖动 141.4ms、kqueue 写后 14.0ms 唤醒、幂等重放 13.8ms |
-| **S6** Phase 3 Opt-in Local Vision & Pre-TCC Path Security | v1 | **PASS** | 5 (`<=5`) | 1,115 | 5,752 | 16.8 | 8/8 | fail-closed -32004，且 --out /tmp/../etc/escape.png 在 TCC 之前即被 -32001 拦截 (16.7ms) |
-| **S7** Kill-Switch, Graceful Shutdown & Log Hygiene | v1 | **PASS** | 3 (`<=3`) | 119 | 2,542 | 15.0 | 8/8 | daemon stop 15.4ms 同步排空，state.json 即时归零，585 行日志零明文 |
+| **S0** Preflight, Cold Start & TCC Survival | v1 | **PASS** | 3 (`<=4`) | 587 | 5,752 | 48.0 | 8/8 | doctor autoStart hot handoff; deterministic daemon stop UDS drain in 13.7ms |
+| **S1** Background Semantic Loop & Split Close-Sheet | v1 | **PASS** | 8 (`<=8`) | 4,938 | 5,752 | 135.0 | 7/8 | post_to_pid hit changed_count: 3 in 174ms; menu File > New returned stale window 19590 due to early settle during AXPress |
+| **S2** Fault Injection & Single-Step Self-Recovery | v1 | **PASS** | 6 (`<=6`) | 3,266 | 5,752 | 24.9 | 8/8 | act --op read self-recovered in 20.4ms; -32001/-32006 rejected in 16-20ms |
+| **S3** Cross-App Clipboard & Focus Guard | v1 | **PASS** | 7 (`<=7`) | 9,012 | 7,543 | 299.9 | 8/8 | Unfiltered windows enriched 19/19 AX titles in 36.7ms; 543-char multi-line paste passed both guards (2,748ms focus-switch latency flagged) |
+| **S4** Multi-Display & Electron Read-Only Probe | v1 | **PASS** | 4 (`<=4`) | 9,499 | 5,752 | 117.1 | 8/8 | Compact schema advertised workspace.summary and ide.probe removing extra adapter list step; Slack snapshot 7,517 chars |
+| **S5** kqueue File Wait & Idempotency Deduplication | v1 | **PASS** | 5 (`<=5`) +3 td | 2,572 | 5,752 | 141.4 | 8/8 | Judge 7->8: zero-flake post_to_pid 141.4ms, kqueue woke 14.0ms after write, idempotent replay 13.8ms |
+| **S6** Phase 3 Opt-in Local Vision & Pre-TCC Path Security | v1 | **PASS** | 5 (`<=5`) | 1,115 | 5,752 | 16.8 | 8/8 | Failed closed -32004, and --out /tmp/../etc/escape.png rejected pre-TCC with -32001 in 16.7ms |
+| **S7** Kill-Switch, Graceful Shutdown & Log Hygiene | v1 | **PASS** | 3 (`<=3`) | 119 | 2,542 | 15.0 | 8/8 | daemon stop drained synchronously in 15.4ms, state.json zeroed immediately, 585 log lines zero plaintext |
 
 ## 3. Highlights
 

@@ -9,10 +9,10 @@ const SVG = "http://www.w3.org/2000/svg";
 const MARK = { pass: "✓", fail: "✕", not_run: "…", skip: "…" };
 const VERDICT_GLYPH = { SHIP: "✓", HOLD: "⏸", ROLLBACK: "✕", PARTIAL: "◐", LEGACY: "◇" };
 const GATE_META = {
-  regressed: { text: "回归", glyph: "↺" },
-  mandatory: { text: "强制", glyph: "!" },
-  graduated: { text: "已毕业", glyph: "✓" },
-  clean: { text: "无失败", glyph: "○" },
+  regressed: { text: "Regressed", glyph: "↺" },
+  mandatory: { text: "Mandatory", glyph: "!" },
+  graduated: { text: "Graduated", glyph: "✓" },
+  clean: { text: "Clean", glyph: "○" },
 };
 const VERDICTS = ["SHIP", "PARTIAL", "HOLD", "ROLLBACK"];
 
@@ -48,7 +48,16 @@ function svgEl(tag, attrs = {}, title) {
 
 const list = (value) => (Array.isArray(value) ? value : []);
 const short = (label) => String(label ?? "").replace(/^\d{4}(\d\d)(\d\d)-(\d\d)(\d\d).*/, "$1-$2 $3:$4");
-const clock = (ts) => (ts ? new Date(ts).toLocaleTimeString("zh-CN", { hour12: false }) : "");
+const clock = (ts) => (ts ? new Date(ts).toLocaleTimeString("en-US", { hour12: false }) : "");
+const fmtTime = (ts) => {
+  const s = String(ts ?? "");
+  if (!s) return "—";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s.slice(5);
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return short(s);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
 const num = (value) => (typeof value === "number" ? value.toLocaleString() : "—");
 const percent = (value) => (typeof value === "number" ? `${value}%` : "—");
 
@@ -75,19 +84,19 @@ function verdictBadge(verdict, kind = "native") {
     return el("button", {
       type: "button",
       class: `badge ${rollback ? "v-rollback" : "v-hold"}`,
-      title: "点击查看判定术语解释",
+      title: "Click to view verdict glossary",
       onclick: (e) => openTerm(key, e.currentTarget),
-    }, rollback ? "✕ 进行中·不变量失败" : "… 进行中");
+    }, rollback ? "✕ Live · Invariant Fail" : "… Live");
   }
   const isLegacy = kind === "legacy";
   const key = isLegacy ? "LEGACY" : String(verdict ?? "");
   const glyph = VERDICT_GLYPH[key] ?? "•";
   const cls = isLegacy ? "s-clean" : `v-${String(verdict).toLowerCase()}`;
-  const label = isLegacy ? `${glyph} ${verdict} 自报` : `${glyph} ${verdict}`;
+  const label = isLegacy ? `${glyph} ${verdict} Legacy` : `${glyph} ${verdict}`;
   return el("button", {
     type: "button",
     class: `badge ${cls}`,
-    title: "点击查看判定术语解释",
+    title: "Click to view verdict glossary",
     onclick: (e) => openTerm(key, e.currentTarget),
   }, label);
 }
@@ -97,7 +106,7 @@ function gateBadge(status) {
   return el("button", {
     type: "button",
     class: `badge s-${status}`,
-    title: "点击查看能力门禁状态说明",
+    title: "Click to view capability gate definition",
     onclick: (e) => openTerm(status, e.currentTarget),
   }, `${meta.glyph} ${meta.text}`);
 }
@@ -136,14 +145,14 @@ function openTerm(key, trigger) {
       el("h2", { id: titleId },
         el("span", { class: `badge ${tone}` }, entry.code),
         entry.label),
-      el("button", { type: "button", class: "btn-icon", "aria-label": "关闭术语提示", onclick: () => pop.hidePopover() }, "✕")),
+      el("button", { type: "button", class: "btn-icon", "aria-label": "Close term popover", onclick: () => pop.hidePopover() }, "✕")),
     el("p", {}, entry.summary),
     list(entry.criteria).length ? el("dl", {},
-      el("dt", {}, "判定 / 触发条件"),
+      el("dt", {}, "Criteria / Trigger"),
       el("dd", {}, el("ul", {}, ...entry.criteria.map((c) => el("li", {}, c)))),
-      entry.impact ? el("dt", {}, "影响") : null,
+      entry.impact ? el("dt", {}, "Impact") : null,
       entry.impact ? el("dd", {}, entry.impact) : null,
-      entry.action ? el("dt", {}, "建议动作") : null,
+      entry.action ? el("dt", {}, "Recommended Action") : null,
       entry.action ? el("dd", {}, entry.action) : null) : null,
     el("div", { class: "term-pop-foot" },
       el("button", {
@@ -153,7 +162,7 @@ function openTerm(key, trigger) {
           pop.hidePopover();
           showGlossary(key);
         },
-      }, "查看全部判定与门禁术语 →")),
+      }, "View full verdict & gate glossary →")),
   );
   pop.showPopover();
 }
@@ -221,7 +230,7 @@ function buildTabs(prefix, specs, initialId) {
   });
 
   return el("div", { class: "tabs" },
-    el("div", { class: "tablist", role: "tablist", "aria-label": "详情视图切换" }, ...tabButtons),
+    el("div", { class: "tablist", role: "tablist", "aria-label": "Detail view switcher" }, ...tabButtons),
     el("div", { class: "tabpanels" }, ...tabPanels));
 }
 
@@ -308,7 +317,7 @@ function renderMarkdown(source) {
         bodyRows.push(splitPipeRow(lines[i]).map((c) => renderInline(c)));
         i++;
       }
-      host.append(el("div", { class: "scroll" }, table("报告表格", headers, bodyRows)));
+      host.append(el("div", { class: "scroll" }, table("Report table", headers, bodyRows)));
       continue;
     }
 
@@ -370,24 +379,26 @@ function buildRunOverview(data, focusScenario) {
     const latency = Object.entries(cell.p50_ms ?? {});
     parts.push(
       el("div", { class: "doc-bar" },
-        el("button", { type: "button", class: "btn-mini", onclick: () => renderRunInspector(data, "overview", null) }, "← 返回整轮概览"),
-        el("button", { type: "button", class: "btn-mini", onclick: () => showScenario(focusScenario) }, `查看 ${focusScenario} 场景规格 →`)),
+        el("button", { type: "button", class: "btn-mini", onclick: () => renderRunInspector(data, "overview", null) }, "← Back to Run Overview"),
+        el("div", { class: "chips" },
+          el("button", { type: "button", class: "btn-mini", onclick: () => renderRunInspector(data, "trace", focusScenario) }, "View Command Trace"),
+          el("button", { type: "button", class: "btn-mini", onclick: () => showScenario(focusScenario) }, `View ${focusScenario} Spec →`))),
       el("div", { class: "meta-grid" },
-        metaCell("场景", `${focusScenario} v${cell.version}`),
-        metaCell("结果", el("span", { class: `r-${cell.result}` }, `${MARK[cell.result] ?? "?"} ${cell.result.toUpperCase()}`)),
-        metaCell("操作步数", `${cell.steps} / ${cell.step_budget ?? "—"}`),
-        metaCell("操作输出", `${num(cell.op_chars)} 字符`),
-        metaCell("Judge", cell.judge === null ? "未评审" : `${cell.judge}/8 (${cell.judge_by})`)),
+        metaCell("Scenario", `${focusScenario} v${cell.version}`),
+        metaCell("Result", el("span", { class: `r-${cell.result}` }, `${MARK[cell.result] ?? "?"} ${cell.result.toUpperCase()}`)),
+        metaCell("Steps", `${cell.steps} / ${cell.step_budget ?? "—"}`),
+        metaCell("Op Stdout", `${num(cell.op_chars)} chars`),
+        metaCell("Judge", cell.judge === null ? "Not judged" : `${cell.judge}/8 (${cell.judge_by})`)),
       el("div", { class: "scroll" }, list(cell.checks).length
-        ? table("场景断言结果", ["断言", "结果", "来源", "说明"], cell.checks.map((c) => [
+        ? table("Scenario check results", ["Check", "Status", "Source", "Description"], cell.checks.map((c) => [
           el("code", {}, c.id),
           el("span", { class: `r-${c.status}` }, `${MARK[c.status] ?? "?"} ${c.status}`),
-          c.source === "auto" ? "机器" : "人工",
+          c.source === "auto" ? "Auto" : "Manual",
           c.desc,
         ]))
-        : el("p", { class: "muted" }, "旧版自报记录没有断言级机器证据；详细说明请切换至“详细文档”页签。")),
+        : el("p", { class: "muted" }, "Legacy self-reported records have no machine-graded check evidence; see the Report tab for details.")),
       latency.length ? el("div", {},
-        el("h3", {}, "p50 延迟（按命令）"),
+        el("h3", {}, "p50 Latency by Command"),
         el("ul", { class: "chips" }, ...latency.map(([cmd, ms]) =>
           el("li", { class: "pill" }, `${cmd}: ${ms} ms`)))) : null,
       cell.notes ? el("div", { class: "callout" }, cell.notes) : null,
@@ -396,53 +407,53 @@ function buildRunOverview(data, focusScenario) {
   }
 
   const hostStr = run.host ? `${run.host.os ?? ""} ${run.host.arch ?? ""}`.trim() : "—";
-  const cgStr = run.code_gate ? `${run.code_gate.passed ? "✓ PASS" : "✕ FAIL"} · ${run.code_gate.command}` : "未记录";
+  const cgStr = run.code_gate ? `${run.code_gate.passed ? "✓ PASS" : "✕ FAIL"} · ${run.code_gate.command}` : "Not recorded";
   parts.push(
     el("div", { class: "meta-grid" },
-      metaCell("场景通过", `${run.passed} / ${run.total}`),
-      metaCell("Judge 均分", run.judge_avg === null ? "—" : `${run.judge_avg} / 8`),
-      metaCell("核心步数", num(run.steps)),
-      metaCell("操作 / 探索输出", `${num(run.op_chars)} / ${num(run.disc_chars ?? 0)}`),
-      metaCell("代码门禁", cgStr),
-      metaCell("运行主机", hostStr)),
+      metaCell("Scenarios Passed", `${run.passed} / ${run.total}`),
+      metaCell("Judge Avg", run.judge_avg === null ? "—" : `${run.judge_avg} / 8`),
+      metaCell("Core Steps", num(run.steps)),
+      metaCell("Op / Discovery Chars", `${num(run.op_chars)} / ${num(run.disc_chars ?? 0)}`),
+      metaCell("Code Gate", cgStr),
+      metaCell("Host", hostStr)),
   );
 
   parts.push(
     el("div", {},
-      el("h3", {}, "判定理由"),
-      el("ul", {}, ...(list(run.reasons).length ? list(run.reasons) : ["全部门禁通过"]).map((r) => el("li", {}, r)))),
+      el("h3", {}, "Verdict Reasons"),
+      el("ul", {}, ...(list(run.reasons).length ? list(run.reasons) : ["All release gates passed"]).map((r) => el("li", {}, r)))),
   );
 
   const invNotes = run.invariant_notes ?? {};
   parts.push(
     el("div", {},
-      el("h3", {}, "P0 安全不变量（点击查看术语与检查机制）"),
+      el("h3", {}, "P0 Safety Invariants (click for definition)"),
       el("ul", { class: "chips" }, ...Object.entries(run.invariants ?? {}).map(([inv, st]) =>
         el("li", {}, el("button", {
           type: "button",
           class: `chip-btn r-${st}`,
-          title: invNotes[inv] || "点击查看该不变量说明",
+          title: invNotes[inv] || "Click to inspect invariant definition",
           onclick: (e) => openTerm(inv, e.currentTarget),
         }, `${inv} ${MARK[st] ?? "?"}`))))),
   );
 
   const cellEntries = Object.entries(run.cells ?? {}).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
   parts.push(
-    el("div", { class: "scroll" }, table("本轮场景结果", ["场景", "结果", "步数", "输出", "Judge", "操作"], cellEntries.map(([sid, c]) => [
+    el("div", { class: "scroll" }, table("Scenario results for this run", ["Scenario", "Result", "Steps", "Stdout", "Judge", "Action"], cellEntries.map(([sid, c]) => [
       el("button", { type: "button", class: "link mono", onclick: () => renderRunInspector(data, "overview", sid) }, `${sid} v${c.version}`),
       el("span", { class: `r-${c.result}` }, `${MARK[c.result] ?? "?"} ${c.result}`),
       `${c.steps}/${c.step_budget ?? "—"}`,
       num(c.op_chars),
       c.judge === null ? "—" : `${c.judge}/8`,
-      el("button", { type: "button", class: "btn-mini", onclick: () => showScenario(sid) }, "规格"),
+      el("button", { type: "button", class: "btn-mini", onclick: () => showScenario(sid) }, "Spec"),
     ]), [2, 3, 4])),
   );
 
   if (list(run.highlights).length) {
-    parts.push(el("div", {}, el("h3", {}, "亮点"), el("ul", {}, ...run.highlights.map((h) => el("li", {}, h)))));
+    parts.push(el("div", {}, el("h3", {}, "Highlights"), el("ul", {}, ...run.highlights.map((h) => el("li", {}, h)))));
   }
   if (list(run.action_items).length) {
-    parts.push(el("div", {}, el("h3", {}, "后续行动项"), el("ol", {}, ...run.action_items.map((a) => el("li", {}, a)))));
+    parts.push(el("div", {}, el("h3", {}, "Action Items"), el("ol", {}, ...run.action_items.map((a) => el("li", {}, a)))));
   }
   return parts;
 }
@@ -456,14 +467,14 @@ function buildRunDocTab(data) {
     class: "btn-mini",
     onclick: () => {
       rawMode = !rawMode;
-      toggleBtn.textContent = rawMode ? "切换为渲染预览" : "查看 Markdown 源码";
+      toggleBtn.textContent = rawMode ? "Rendered Preview" : "View Markdown Source";
       contentBox.replaceChildren(rawMode ? el("pre", { class: "raw-code" }, doc.markdown) : renderMarkdown(doc.markdown));
     },
-  }, "查看 Markdown 源码");
+  }, "View Markdown Source");
 
   return [
     el("div", { class: "doc-bar" },
-      el("span", { class: "pill" }, doc.source === "report.md" ? "来源：runs/<id>/report.md（归档文档）" : "来源：由结构化证据自动生成"),
+      el("span", { class: "pill" }, doc.source === "report.md" ? "Source: runs/<id>/report.md (archived)" : "Source: generated from structured evidence"),
       toggleBtn),
     doc.warning ? el("p", { class: "diag" }, doc.warning) : null,
     contentBox,
@@ -474,10 +485,15 @@ function buildRunTraceTab(data) {
   const { run, events } = data;
   if (list(events).length) {
     return [
-      el("p", { class: "muted" }, `共展示最近 ${events.length} 条记录到的 CLI 调用（敏感输入参数已脱敏）。`),
-      el("div", { class: "scroll" }, table("CLI 命令轨迹", ["时间", "场景", "命令", "阶段", "退出", "耗时 ms", "输出"], events.map((e) => [
+      el("p", { class: "muted" }, `Showing latest ${events.length} recorded CLI invocations (sensitive payloads redacted; click a scenario to inspect its checks).`),
+      el("div", { class: "scroll" }, table("CLI command trace", ["Time", "Scenario", "Command", "Phase", "Exit", "Dur ms", "Stdout"], events.map((e) => [
         el("span", { class: "mono" }, clock(e.ts)),
-        el("code", {}, e.scenario),
+        el("button", {
+          type: "button",
+          class: "link mono",
+          title: `Inspect ${e.scenario} checks in this run`,
+          onclick: () => renderRunInspector(data, "overview", e.scenario),
+        }, e.scenario),
         el("code", { title: list(e.argv).join(" ") }, e.cmd),
         e.phase,
         e.exit,
@@ -488,8 +504,8 @@ function buildRunTraceTab(data) {
   }
   return [
     el("p", { class: "muted" }, run.kind === "legacy"
-      ? "旧版 v1 记录无机器采集的 events.jsonl 轨迹，以下为结构化记录元数据："
-      : "暂无录制的命令轨迹。"),
+      ? "Legacy v1 records have no machine-recorded events.jsonl trace. Raw structured metadata:"
+      : "No recorded command trace available."),
     el("pre", { class: "raw-code" }, JSON.stringify(run, null, 2)),
   ];
 }
@@ -499,14 +515,15 @@ function renderRunInspector(data, initialTab = "overview", focusScenario = null)
   const title = `${short(run.label)}${run.title ? ` — ${run.title}` : ""}`;
   const meta = [
     verdictBadge(run.verdict, run.kind),
+    run.started_at ? el("span", { class: "mono" }, fmtTime(run.started_at)) : null,
     el("code", {}, run.run_id),
-    el("span", {}, `构建 ${run.build}`),
+    el("span", {}, `Build ${run.build}`),
     run.suite ? el("span", { class: "pill" }, run.suite) : null,
   ];
   const tabs = buildTabs("run", [
-    { id: "overview", label: focusScenario ? `概览 · ${focusScenario}` : "概览与断言", content: buildRunOverview(data, focusScenario) },
-    { id: "doc", label: data.doc?.source === "report.md" ? "详细文档 (report.md)" : "详细文档（生成）", content: buildRunDocTab(data) },
-    { id: "trace", label: list(data.events).length ? `命令轨迹 (${data.events.length})` : "结构化数据", content: buildRunTraceTab(data) },
+    { id: "overview", label: focusScenario ? `Overview · ${focusScenario}` : "Overview & Checks", content: buildRunOverview(data, focusScenario) },
+    { id: "doc", label: data.doc?.source === "report.md" ? "Report (report.md)" : "Report (Generated)", content: buildRunDocTab(data) },
+    { id: "trace", label: list(data.events).length ? `Command Trace (${data.events.length})` : "Structured JSON", content: buildRunTraceTab(data) },
   ], initialTab);
   openInspector(title, meta, tabs);
 }
@@ -516,7 +533,7 @@ async function showRun(runId, opts = {}) {
     const data = await getJson(`/api/run/${encodeURIComponent(runId)}`);
     renderRunInspector(data, opts.tab ?? "overview", opts.scenario ?? null);
   } catch (error) {
-    openInspector("无法加载轮次", [], el("p", { class: "diag error" }, `${runId}: ${error.message}`));
+    openInspector("Failed to load run", [], el("p", { class: "diag error" }, `${runId}: ${error.message}`));
   }
 }
 
@@ -528,25 +545,25 @@ async function showScenario(sid) {
       el("span", { class: "pill" }, sc.suite),
       el("span", { class: "pill" }, sc.tier),
       el("code", {}, `#${sc.hash}`),
-      health ? el("span", {}, `近 20 次通过率 ${percent(health.rate_recent)}`) : null,
+      health ? el("span", {}, `Last 20 pass rate: ${percent(health.rate_recent)}`) : null,
     ];
 
     const specTab = [
       el("div", { class: "meta-grid" },
-        metaCell("步数预算", `<= ${sc.step_budget} 步`),
-        metaCell("输出预算", `<= ${num(sc.stdout_budget_chars)} 字符`),
-        metaCell("断言总数", `${list(sc.checks).length} 条`),
-        metaCell("累计执行", health ? `${health.executions} 次` : "—")),
+        metaCell("Step Budget", `<= ${sc.step_budget} steps`),
+        metaCell("Stdout Budget", `<= ${num(sc.stdout_budget_chars)} chars`),
+        metaCell("Checks", `${list(sc.checks).length}`),
+        metaCell("Executions", health ? `${health.executions}` : "—")),
       el("div", {},
-        el("h3", {}, "Executor 目标提示（Goal Prompt）"),
+        el("h3", {}, "Executor Goal Prompt"),
         el("div", { class: "callout" }, sc.goal_prompt)),
       list(sc.zero_pollution_rules).length ? el("div", {},
-        el("h3", {}, "零污染约束（Zero-Pollution Rules）"),
+        el("h3", {}, "Zero-Pollution Rules"),
         el("ul", {}, ...sc.zero_pollution_rules.map((r) => el("li", {}, r)))) : null,
       el("div", {},
-        el("h3", {}, "可执行断言清单（Checks）"),
-        el("div", { class: "scroll" }, table("场景断言定义", ["断言 ID", "说明", "方式", "规则 / 期望", "绑定"], list(sc.checks).map((c) => {
-          const rule = c.manual ? "人工核验（需附证据）"
+        el("h3", {}, "Executable Checks"),
+        el("div", { class: "scroll" }, table("Scenario check definitions", ["Check ID", "Description", "Mode", "Rule / Expect", "Bindings"], list(sc.checks).map((c) => {
+          const rule = c.manual ? "Manual verification (evidence required)"
             : `${c.match?.cmd ?? "*"}${c.mode ? ` (${c.mode})` : ""} → ${JSON.stringify(c.expect)}`;
           const tags = [];
           if (c.invariant) {
@@ -558,7 +575,7 @@ async function showScenario(sid) {
           return [
             el("code", { class: "nowrap" }, c.id),
             c.desc,
-            el("span", { class: "pill" }, c.manual ? "人工" : "机器"),
+            el("span", { class: "pill" }, c.manual ? "Manual" : "Auto"),
             el("code", {}, rule),
             el("div", { class: "chips" }, ...tags),
           ];
@@ -567,18 +584,18 @@ async function showScenario(sid) {
 
     const watchTab = [
       el("div", {},
-        el("h3", {}, "变更监控路径（watch_paths）"),
+        el("h3", {}, "Watch Paths"),
         el("ul", { class: "chips" }, ...list(sc.watch_paths).map((p) => el("li", { class: "pill" }, p)))),
       list(capabilities).length ? el("div", {},
-        el("h3", {}, "关联能力门禁（点击状态查看说明）"),
-        el("div", { class: "scroll" }, table("关联能力", ["能力", "当前状态", "毕业进度", "典型失败模式"], capabilities.map((c) => [
+        el("h3", {}, "Linked Capability Gates (click status for details)"),
+        el("div", { class: "scroll" }, table("Linked capabilities", ["Capability", "Status", "Streak", "Typical Failure Pattern"], capabilities.map((c) => [
           el("span", {}, el("span", { class: "cap-title" }, c.title), el("code", { class: "cap-code" }, c.id)),
           gateBadge(c.status),
           `${c.streak}/${c.needed}`,
           c.failure_pattern || "—",
         ])))) : null,
       list(sc.changelog).length ? el("div", {},
-        el("h3", {}, "版本变更记录（Changelog）"),
+        el("h3", {}, "Changelog"),
         el("ul", {}, ...sc.changelog.map((item) =>
           el("li", {}, el("strong", {}, `v${item.version}`), ` (${item.date}) — ${item.note}`)))) : null,
     ].filter(Boolean);
@@ -586,12 +603,12 @@ async function showScenario(sid) {
     const rawTab = [el("pre", { class: "raw-code" }, JSON.stringify(sc, null, 2))];
 
     openInspector(`${sc.id} · ${sc.title}`, meta, buildTabs("sc", [
-      { id: "spec", label: "目标与断言", content: specTab },
-      { id: "watch", label: "监控路径与门禁", content: watchTab },
-      { id: "raw", label: "原始 JSON", content: rawTab },
+      { id: "spec", label: "Goal & Checks", content: specTab },
+      { id: "watch", label: "Watch Paths & Gates", content: watchTab },
+      { id: "raw", label: "Raw JSON", content: rawTab },
     ], "spec"));
   } catch (error) {
-    openInspector("无法加载场景", [], el("p", { class: "diag error" }, `${sid}: ${error.message}`));
+    openInspector("Failed to load scenario", [], el("p", { class: "diag error" }, `${sid}: ${error.message}`));
   }
 }
 
@@ -604,16 +621,16 @@ function showGlossary(focusKey = null) {
         el("strong", {}, e.label)),
       el("p", {}, e.summary),
       list(e.criteria).length ? el("ul", {}, ...e.criteria.map((c) => el("li", {}, c))) : null,
-      e.impact ? el("p", { class: "muted" }, `影响：${e.impact}`) : null,
-      e.action ? el("p", {}, `建议：${e.action}`) : null));
+      e.impact ? el("p", { class: "muted" }, `Impact: ${e.impact}`) : null,
+      e.action ? el("p", {}, `Action: ${e.action}`) : null));
 
   const focusGroup = glossary[focusKey]?.group;
   const initial = focusGroup === "gate" ? "gate" : focusGroup === "invariant" ? "invariant" : "verdict";
-  openInspector("判定类型、门禁与不变量术语", [el("span", {}, "与后端门禁引擎（gates.py）保持单一事实源")],
+  openInspector("Verdicts, Gates & Invariants Glossary", [el("span", {}, "Single source of truth aligned with gates.py")],
     buildTabs("gloss", [
-      { id: "verdict", label: "发布判定 (Verdict)", content: [el("div", { class: "glossary-grid" }, ...byGroup("verdict"))] },
-      { id: "gate", label: "能力门禁状态", content: [el("div", { class: "glossary-grid" }, ...byGroup("gate"))] },
-      { id: "invariant", label: "P0 安全不变量 (INV-1..7)", content: [el("div", { class: "glossary-grid" }, ...byGroup("invariant"))] },
+      { id: "verdict", label: "Verdicts", content: [el("div", { class: "glossary-grid" }, ...byGroup("verdict"))] },
+      { id: "gate", label: "Capability Gates", content: [el("div", { class: "glossary-grid" }, ...byGroup("gate"))] },
+      { id: "invariant", label: "P0 Invariants (INV-1..7)", content: [el("div", { class: "glossary-grid" }, ...byGroup("invariant"))] },
     ], initial));
 }
 
@@ -641,7 +658,7 @@ function bucketShort(b) {
   if (runMatch) return runMatch[1];
   const dateMatch = /^\d{4}-(\d\d-\d\d)$/.exec(raw);
   if (dateMatch) return dateMatch[1];
-  return short(raw).slice(0, 10);
+  return short(raw).slice(0, 11);
 }
 
 function jumpToBucket(b) {
@@ -666,7 +683,7 @@ function strip(item) {
   const offset = slots - recent.length;
   const svg = svgEl("svg", {
     class: "strip", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
-    "aria-label": `${item.id} 近 ${recent.length} 次执行，失败 ${failed} 次`,
+    "aria-label": `${item.id} last ${recent.length} runs, ${failed} failed`,
   });
   for (let s = 0; s < offset; s++) {
     svg.append(svgEl("rect", { x: s * pitch, y: 15, width: 2.4, height: 2, rx: 0.7, class: "slot" }));
@@ -692,7 +709,7 @@ function timelineLegend(buckets) {
     el("button", {
       type: "button",
       class: `legend-item v-${v.toLowerCase()}`,
-      title: `按 ${v} 筛选轮次记录`,
+      title: `Filter run history by ${v}`,
       onclick: () => {
         const select = document.getElementById("filters").elements.verdict;
         select.value = select.value === v ? "" : v;
@@ -707,8 +724,8 @@ function timelineLegend(buckets) {
   return [
     ...items,
     el("span", { class: "legend-key" },
-      el("span", { class: "legend-swatch-solid", "aria-hidden": "true" }), "机器判定",
-      el("span", { class: "legend-swatch-dashed", "aria-hidden": "true" }), "旧版自报"),
+      el("span", { class: "legend-swatch-solid", "aria-hidden": "true" }), "Machine-graded",
+      el("span", { class: "legend-swatch-dashed", "aria-hidden": "true" }), "Legacy"),
   ];
 }
 
@@ -720,12 +737,12 @@ function timelineChart(buckets) {
   const barW = compact ? Math.min(20, Math.max(8, step * 0.28)) : Math.max(step - 2, 2);
   const tallest = Math.max(1, ...buckets.map((b) => b.count));
 
-  const defaultReadout = `${buckets[0].first} → ${buckets.at(-1).last} · 点击柱条查看对应轮次`;
+  const defaultReadout = `${buckets[0].first} → ${buckets.at(-1).last} · Click a bar to inspect run`;
   const readout = el("span", { class: "timeline-readout" }, defaultReadout);
 
   const svg = svgEl("svg", {
     viewBox: `0 0 ${W} ${H}`, class: "timeline", role: "img",
-    "aria-label": `${totalRuns} 轮的判定分布，从旧到新`,
+    "aria-label": `Verdict distribution across ${totalRuns} runs, oldest to newest`,
   });
   svg.append(svgEl("line", { x1: 0, y1: BASE_Y, x2: W, y2: BASE_Y, class: "tl-track" }));
 
@@ -735,8 +752,8 @@ function timelineChart(buckets) {
     const barX = compact ? slotX + (step - barW) / 2 : slotX + 1;
     let y = BAR_TOP + BAR_H;
     const detail = VERDICTS.filter((v) => b.verdicts?.[v]).map((v) => `${v} ${b.verdicts[v]}`).join(" · ");
-    const tag = b.comparable ? "机器判定" : "旧版自报";
-    const summary = `${bucketLabel(b)} · ${b.count > 1 ? `${b.count} 轮 · ` : ""}${detail}（${tag}）`;
+    const tag = b.comparable ? "Machine-graded" : "Legacy";
+    const summary = `${bucketLabel(b)} · ${b.count > 1 ? `${b.count} runs · ` : ""}${detail} (${tag})`;
 
     const group = svgEl("g", {
       class: `tl-bucket${b.comparable ? "" : " legacy"}`,
@@ -781,14 +798,14 @@ function timelineChart(buckets) {
 
   return el("div", {},
     el("div", { class: "timeline-head" },
-      el("span", {}, `判定时间轴 · 共 ${num(totalRuns)} 轮${buckets.length < totalRuns ? `（聚合为 ${buckets.length} 桶）` : ""}`),
+      el("span", {}, `Verdict Timeline · ${num(totalRuns)} ${totalRuns === 1 ? "run" : "runs"}${buckets.length < totalRuns ? ` (${buckets.length} buckets)` : ""}`),
       readout),
     svg);
 }
 
 const CHART_SPECS = [
   {
-    key: "pass_rate", title: "通过率", series: "pass", higherIsBetter: true,
+    key: "pass_rate", title: "Pass Rate", series: "pass", higherIsBetter: true,
     domain: [0, 100], ticks: [100, 50, 0],
     fmt: (v) => `${Math.round(v)}%`,
     fmtAxis: (v) => `${Math.round(v)}%`,
@@ -802,7 +819,7 @@ const CHART_SPECS = [
     fmtDelta: (d) => `${d > 0 ? "+" : ""}${(Math.round(d * 10) / 10).toFixed(1)}`,
   },
   {
-    key: "op_chars", title: "输出字符", series: "violet", higherIsBetter: false,
+    key: "op_chars", title: "Op Stdout", series: "violet", higherIsBetter: false,
     fmt: (v) => (v >= 10000 ? `${(v / 1000).toFixed(1)}k` : num(Math.round(v))),
     fmtAxis: (v) => (v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : String(Math.round(v))),
     fmtDelta: (d) => {
@@ -812,8 +829,8 @@ const CHART_SPECS = [
     },
   },
   {
-    key: "steps", title: "操作步数", series: "teal", higherIsBetter: false,
-    fmt: (v) => `${Math.round(v * 10) / 10} 步`,
+    key: "steps", title: "Steps", series: "teal", higherIsBetter: false,
+    fmt: (v) => `${Math.round(v * 10) / 10} steps`,
     fmtAxis: (v) => String(Math.round(v)),
     fmtDelta: (d) => `${d > 0 ? "+" : ""}${Math.round(d * 10) / 10}`,
   },
@@ -839,7 +856,7 @@ function computeDomain(cfg, numbers) {
 function deltaMeta(cfg, current, prev) {
   if (typeof current !== "number" || typeof prev !== "number") return { text: "", cls: "flat" };
   const diff = current - prev;
-  if (Math.abs(diff) < 0.05) return { text: "持平", cls: "flat" };
+  if (Math.abs(diff) < 0.05) return { text: "Flat", cls: "flat" };
   const improved = cfg.higherIsBetter ? diff > 0 : diff < 0;
   return { text: `${diff > 0 ? "▲" : "▼"} ${cfg.fmtDelta(diff)}`, cls: improved ? "good" : "bad" };
 }
@@ -862,7 +879,7 @@ function lineChart(cfg, buckets) {
   const latest = valid.at(-1) ?? null;
   const prevLatest = valid.length >= 2 ? valid.at(-2) : null;
   const defaultVal = latest ? cfg.fmt(latest.v) : "—";
-  const defaultRange = numbers.length ? `${cfg.fmtAxis(Math.min(...numbers))}–${cfg.fmtAxis(Math.max(...numbers))}` : "无数据";
+  const defaultRange = numbers.length ? `${cfg.fmtAxis(Math.min(...numbers))}–${cfg.fmtAxis(Math.max(...numbers))}` : "No data";
   const defaultDelta = latest && prevLatest ? deltaMeta(cfg, latest.v, prevLatest.v) : { text: "", cls: "flat" };
 
   const valNode = el("strong", { class: "chart-val mono" }, defaultVal);
@@ -873,7 +890,7 @@ function lineChart(cfg, buckets) {
     viewBox: `0 0 ${W} ${H}`,
     class: `line-chart series-${cfg.series}`,
     role: "img",
-    "aria-label": `${cfg.title}折线图，最近值 ${defaultVal}`,
+    "aria-label": `${cfg.title} line chart, latest ${defaultVal}`,
   });
 
   // Soft vertical area gradient (uses currentColor -> inherits --series cleanly in light/dark)
@@ -903,7 +920,7 @@ function lineChart(cfg, buckets) {
   if (cfg.threshold && cfg.threshold.value >= low && cfg.threshold.value <= high) {
     const ty = y(cfg.threshold.value);
     svg.append(svgEl("line", { x1: L, y1: ty, x2: W - R, y2: ty, class: "threshold-line" },
-      `SHIP 门禁阈值 >= ${cfg.threshold.label}`));
+      `SHIP gate threshold >= ${cfg.threshold.label}`));
     const tl = svgEl("text", { x: W - R, y: ty - 3, class: "threshold-label" });
     tl.textContent = `≥${cfg.threshold.label}`;
     svg.append(tl);
@@ -919,7 +936,7 @@ function lineChart(cfg, buckets) {
       if (prevSeg) {
         const splitX = (x(prevSeg.pts.at(-1).i) + x(pt.i)) / 2;
         svg.append(svgEl("line", { x1: splitX, y1: T, x2: splitX, y2: T + PH, class: "split-line" },
-          "口径分界：旧版自报 → 机器判定"));
+          "Boundary: Legacy → Machine-graded"));
       }
       segments.push({ comparable: pt.b.comparable, pts: [pt] });
     }
@@ -987,8 +1004,8 @@ function lineChart(cfg, buckets) {
       const prevPt = valid.findLast((p) => p.i < i) ?? null;
       const label = bucketLabel(pt.b);
       const tip = pt.v === null
-        ? `${label}: 无数据`
-        : `${label}: ${cfg.fmt(pt.v)}${pt.b.comparable ? "" : "（旧版自报）"}`;
+        ? `${label}: No data`
+        : `${label}: ${cfg.fmt(pt.v)}${pt.b.comparable ? "" : " (Legacy)"}`;
       const hit = svgEl("rect", {
         x: hitX, y: T, width: Math.max(hitW, 8), height: PH,
         class: "hit-col", tabindex: "0", role: "button", "aria-label": `${cfg.title} ${tip}`,
@@ -1013,7 +1030,7 @@ function lineChart(cfg, buckets) {
           deltaNode.textContent = "";
           deltaNode.className = "chart-delta flat";
         }
-        subNode.textContent = `${bucketShort(pt.b)}${pt.b.count > 1 ? ` · ${pt.b.count}轮` : ""}${pt.b.comparable ? "" : " · 自报"}`;
+        subNode.textContent = `${bucketShort(pt.b)}${pt.b.count > 1 ? ` · ${pt.b.count} runs` : ""}${pt.b.comparable ? "" : " · Legacy"}`;
       };
 
       hit.addEventListener("pointerenter", activate);
@@ -1044,26 +1061,26 @@ const panels = {
       el("div", { class: "kpi-val" }, ...value));
     const diagCount = list(diags).length + (more || 0);
     return [
-      kpi("最新判定",
+      kpi("Latest Verdict",
         h.latest ? verdictBadge(h.latest.verdict, h.latest.kind) : el("span", { class: "muted" }, "—"),
         h.latest ? runLink(h.latest, "head:latest") : null),
-      kpi("发布基线",
+      kpi("Release Baseline",
         h.baseline
           ? el("button", { type: "button", class: "link mono", onclick: () => showRun(h.baseline) }, short(h.baseline))
-          : el("span", { class: "muted" }, "尚无基线")),
-      kpi("累计轮次",
+          : el("span", { class: "muted" }, "None yet")),
+      kpi("Total Runs",
         el("span", { class: "mono" }, num(h.runs)),
-        h.live ? el("span", { class: "kpi-sub" }, `+${h.live} 进行中`) : null),
-      kpi("强制门禁",
+        h.live ? el("span", { class: "kpi-sub" }, `+${h.live} live`) : null),
+      kpi("Mandatory Gates",
         el("span", { class: h.mandatory ? "r-fail mono" : "mono" }, num(h.mandatory)),
-        el("span", { class: "kpi-sub" }, "项待毕业")),
-      kpi("已毕业能力",
+        el("span", { class: "kpi-sub" }, "pending graduation")),
+      kpi("Graduated",
         el("span", { class: "r-pass mono" }, num(h.graduated)),
-        el("span", { class: "kpi-sub" }, "3 构建稳定")),
-      kpi("数据健康",
+        el("span", { class: "kpi-sub" }, "3 stable builds")),
+      kpi("Data Health",
         diagCount === 0
-          ? el("span", { class: "r-pass" }, "✓ 全部可读")
-          : el("a", { href: "#diag-panel", class: "diag-pill" }, `${diagCount} 个告警`)),
+          ? el("span", { class: "r-pass" }, "✓ All healthy")
+          : el("a", { href: "#diag-panel", class: "diag-pill" }, `${diagCount} alert${diagCount === 1 ? "" : "s"}`)),
     ];
   }],
 
@@ -1078,17 +1095,17 @@ const panels = {
     document.getElementById("live").hidden = !liveRuns.length;
     return liveRuns.flatMap((run) => [
       el("div", { class: "live-head" },
-        el("h2", {}, `进行中 · ${short(run.label)}`),
+        el("h2", {}, `Live · ${short(run.label)}`),
         el("div", { class: "chips" },
           verdictBadge(run.verdict, "live"),
-          el("button", { type: "button", class: "btn-mini", onclick: () => showRun(run.run_id) }, "查看详情")),
+          el("button", { type: "button", class: "btn-mini", onclick: () => showRun(run.run_id) }, "Inspect")),
       ),
       el("ul", { class: "chips" }, ...Object.entries(run.cells ?? {}).map(([sid, c]) =>
         el("li", {}, el("button", {
           type: "button", class: `chip-btn r-${c.result}`, "data-key": `live:${run.run_id}:${sid}`,
           onclick: () => showRun(run.run_id, { scenario: sid }),
         }, `${sid} ${MARK[c.result] ?? "?"} ${c.steps}/${c.step_budget}`)))),
-      el("div", { class: "scroll" }, table("最近的命令", ["时间", "场景", "命令", "退出码", "耗时 ms"],
+      el("div", { class: "scroll" }, table("Recent commands", ["Time", "Scenario", "Command", "Exit", "Dur ms"],
         list(run.tail).slice(-8).reverse().map((e) => [clock(e.ts), e.scenario, el("code", {}, e.cmd), e.exit, e.dur_ms]), [3, 4])),
     ]);
   }],
@@ -1097,15 +1114,15 @@ const panels = {
 
   timeline: [(s) => s.timeline, (buckets) => (buckets.length
     ? [timelineChart(buckets)]
-    : [el("p", { class: "muted" }, "还没有定稿的轮次。")])],
+    : [el("p", { class: "muted" }, "No finalized runs yet.")])],
 
   trends: [(s) => s.timeline, (buckets) => CHART_SPECS.map((cfg) => lineChart(cfg, list(buckets)))],
 
-  health: [(s) => s.health, (items) => [table("各场景的健康与规格", ["场景", "套件", "近 40 次执行", "通过率", "波动", "最近失败"],
+  health: [(s) => s.health, (items) => [table("Scenario health & specs", ["Scenario", "Suite", "Last 40 Runs", "Pass Rate", "Flaky", "Last Failure"],
     items.map((item) => [
       el("button", {
         type: "button", class: "sc-link", "data-key": `sc:${item.id}`,
-        title: "点击查看场景目标、断言与监控路径",
+        title: "Click to inspect scenario goal, checks, and watch paths",
         onclick: () => showScenario(item.id),
       },
         el("span", { class: "sc-id" }, item.id),
@@ -1116,12 +1133,12 @@ const panels = {
       strip(item),
       el("span", { class: "rate-cell mono" },
         el("span", { class: `rate-main${typeof item.rate_recent === "number" && item.rate_recent < 100 ? " r-fail" : ""}` }, percent(item.rate_recent)),
-        typeof item.rate_all === "number" ? el("span", { class: "rate-all" }, `全 ${item.rate_all}%`) : null),
+        typeof item.rate_all === "number" ? el("span", { class: "rate-all" }, `All ${item.rate_all}%`) : null),
       item.flaky_builds ? el("span", { class: "r-fail mono" }, String(item.flaky_builds)) : el("span", { class: "muted" }, "—"),
       item.last_fail ? runLink(item.last_fail, `health:${item.id}`, item.id) : el("span", { class: "muted" }, "—"),
     ]), [3, 4])]],
 
-  capabilities: [(s) => s.capabilities, (caps) => [table("能力门禁状态", ["能力", "状态", "毕业进度 / 失败", "关联场景"],
+  capabilities: [(s) => s.capabilities, (caps) => [table("Capability gate status", ["Capability", "Status", "Graduation / Failures", "Scenarios"],
     caps.map((c) => {
       const segs = Array.from({ length: c.needed || 3 }, (_, idx) =>
         el("span", { class: `seg${idx < c.streak ? " filled" : ""}` }));
@@ -1137,13 +1154,13 @@ const panels = {
             el("span", { class: "mono" }, c.failure_count ? `${c.streak}/${c.needed}` : "—")),
           c.failure_count
             ? el("div", { class: "cap-fail-meta" },
-              el("span", {}, `失败 ${c.failure_count} 次`),
+              el("span", {}, `${c.failure_count} failure${c.failure_count === 1 ? "" : "s"}`),
               latestFail ? runLink(latestFail, `cap:${c.id}:last`) : null)
-            : el("div", { class: "cap-fail-meta" }, "无失败")),
+            : el("div", { class: "cap-fail-meta" }, "No failures")),
         el("div", { class: "chips" },
           ...list(c.scenarios).map((sid) =>
             el("button", { type: "button", class: "btn-mini mono", onclick: () => showScenario(sid) }, sid)),
-          !list(c.asserted_by).length ? el("span", { class: "pill r-fail", title: "缺少机器断言覆盖" }, "0 断言") : null),
+          !list(c.asserted_by).length ? el("span", { class: "pill r-fail", title: "Missing machine assertion coverage" }, "0 checks") : null),
       ];
     }))]],
 
@@ -1153,10 +1170,10 @@ const panels = {
     const count = items.length + (more || 0);
     pill.hidden = count === 0;
     panel.hidden = count === 0;
-    if (count) pill.textContent = `${count} 个数据告警`;
+    if (count) pill.textContent = `${count} data alert${count === 1 ? "" : "s"}`;
     return [
       ...items.map((d) => el("p", { class: `diag ${d.level}` }, `${d.source}: ${d.message}`)),
-      more ? el("p", { class: "muted" }, `另有 ${more} 条，运行 evaluator.py validate 查看全部。`) : null,
+      more ? el("p", { class: "muted" }, `+${more} more; run evaluator.py validate to see all.`) : null,
     ].filter(Boolean);
   }],
 };
@@ -1177,7 +1194,7 @@ function render(snapshot) {
       rendered.set(id, signature);
     } catch (error) {
       rendered.delete(id);
-      host.replaceChildren(el("p", { class: "diag error" }, `面板渲染失败: ${error.message}`));
+      host.replaceChildren(el("p", { class: "diag error" }, `Panel render failed: ${error.message}`));
     }
   }
   if (focused) document.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -1189,7 +1206,7 @@ function fillScenarioFilter(snapshot) {
   const ids = list(snapshot.health).map((h) => h.id);
   if (select.options.length === ids.length + 1) return;
   const chosen = select.value;
-  select.replaceChildren(el("option", { value: "" }, "不限"), ...ids.map((id) => el("option", { value: id }, id)));
+  select.replaceChildren(el("option", { value: "" }, "Any"), ...ids.map((id) => el("option", { value: id }, id)));
   select.value = chosen;
 }
 
@@ -1207,28 +1224,29 @@ async function loadRuns() {
     const page = await getJson(`/api/runs?${params}`);
     if (request !== runsRequest) return;
     const focused = document.activeElement?.dataset?.key;
-    host.replaceChildren(table("轮次列表，新的在前", ["轮次", "判定", "文档", "通过", "Judge", "步数", "输出", "构建", "首要原因"],
+    host.replaceChildren(table("Run history, newest first", ["Run", "Time", "Verdict", "Doc", "Passed", "Judge", "Steps", "Stdout", "Build", "Primary Reason"],
       page.rows.map((r) => [
         runLink(r, `run:${r.run_id}`),
+        el("span", { class: "mono muted nowrap", title: r.run_id }, fmtTime(r.started_at)),
         verdictBadge(r.verdict, r.kind),
         el("button", {
-          type: "button", class: "btn-mini", title: r.has_report ? "预览归档 report.md" : "预览自动生成报告",
+          type: "button", class: "btn-mini", title: r.has_report ? "Preview archived report.md" : "Preview generated report",
           onclick: () => showRun(r.run_id, { tab: "doc" }),
-        }, r.has_report ? "报告" : "预览"),
+        }, r.has_report ? "Report" : "Preview"),
         `${r.passed}/${r.total}`,
         r.judge_avg ?? "—",
         r.steps,
         num(r.op_chars),
         el("code", {}, r.build),
         r.reason ? `${r.reason}${r.more_reasons ? ` (+${r.more_reasons})` : ""}` : "—",
-      ]), [3, 4, 5, 6]));
+      ]), [4, 5, 6, 7]));
     if (focused) host.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
     const shown = page.total ? `${page.offset + 1}–${page.offset + page.rows.length} / ${page.total}` : "0 / 0";
     document.getElementById("position").textContent = shown;
     document.getElementById("newer").disabled = page.offset === 0;
     document.getElementById("older").disabled = page.offset + page.rows.length >= page.total;
   } catch (error) {
-    if (request === runsRequest) host.replaceChildren(el("p", { class: "diag error" }, `轮次列表加载失败: ${error.message}`));
+    if (request === runsRequest) host.replaceChildren(el("p", { class: "diag error" }, `Failed to load runs: ${error.message}`));
   }
 }
 
@@ -1254,7 +1272,7 @@ async function poll() {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const snapshot = await response.json();
       if (snapshot.contract !== CONTRACT) {
-        status.textContent = `契约 ${snapshot.contract} 不兼容，请刷新`;
+        status.textContent = `Contract ${snapshot.contract} mismatch — refresh page`;
         return;
       }
       render(snapshot);
@@ -1262,11 +1280,11 @@ async function poll() {
       etag = response.headers.get("ETag") ?? "";
       status.dataset.state = snapshot.stale ? "stale" : "live";
     }
-    status.textContent = status.dataset.state === "stale" ? "数据过期" : "实时";
+    status.textContent = status.dataset.state === "stale" ? "Stale" : "Live";
   } catch (error) {
     etag = "";
     status.dataset.state = "offline";
-    status.textContent = `已断开 (${error.message})`;
+    status.textContent = `Offline (${error.message})`;
   } finally {
     polling = false;
     if (!document.hidden) timer = setTimeout(poll, POLL_MS);
@@ -1295,9 +1313,9 @@ for (const popId of ["term-popover", "inspector-term"]) {
 document.getElementById("open-glossary").addEventListener("click", () => showGlossary());
 
 const THEME_MODES = [
-  { key: "", label: "主题：自动" },
-  { key: "light", label: "主题：浅色" },
-  { key: "dark", label: "主题：深色" },
+  { key: "", label: "Theme: Auto" },
+  { key: "light", label: "Theme: Light" },
+  { key: "dark", label: "Theme: Dark" },
 ];
 let savedTheme = "";
 try { savedTheme = localStorage.getItem("eval-theme") || ""; } catch {}

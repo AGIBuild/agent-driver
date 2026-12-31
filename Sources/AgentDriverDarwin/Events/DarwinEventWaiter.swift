@@ -119,7 +119,7 @@ public final class DarwinSettleSession: PostActionSettleSession, @unchecked Send
     private let finishLock = NSLock()
     private var finished = false
 
-    public init?(pid: Int32) {
+    public init?(pid: Int32, notifications: [String]? = nil) {
         guard pid > 0, AXIsProcessTrusted() else { return nil }
         var obsRef: AXObserver?
         let cb: AXObserverCallback = { _, _, _, refcon in
@@ -134,7 +134,7 @@ public final class DarwinSettleSession: PostActionSettleSession, @unchecked Send
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.25)
         self.appEl = appElement
-        self.notes = [
+        self.notes = notifications ?? [
             kAXLayoutChangedNotification,
             kAXValueChangedNotification,
             kAXFocusedUIElementChangedNotification,
@@ -221,6 +221,13 @@ public final class DarwinEventWaiter {
         } else {
             Thread.sleep(forTimeInterval: Double(clamped) / 1000.0)
         }
+    }
+
+    public static func shouldCheckStall(until: String, stallMs: Int, eventsSeen: Int) -> Bool {
+        guard stallMs > 0 else { return false }
+        if until == "ax_change" { return false }
+        if until == "text" { return eventsSeen > 0 }
+        return true
     }
 
     public func waitForEvent(
@@ -349,7 +356,10 @@ public final class DarwinEventWaiter {
             kAXUIElementDestroyedNotification,
             kAXWindowCreatedNotification,
             kAXFocusedUIElementChangedNotification,
-            kAXTitleChangedNotification
+            kAXTitleChangedNotification,
+            "AXLoadComplete",
+            "AXChildrenChanged",
+            "AXLiveRegionChanged"
         ]
         let retainedState = Unmanaged.passRetained(waitState)
         for n in notes {
@@ -375,6 +385,13 @@ public final class DarwinEventWaiter {
         let idleQuietMs = stallMs > 0 ? min(stallMs, 500) : 500
         var lastTextCheckAt = Date.distantPast
 
+        if let needle = textNeedle, !needle.isEmpty {
+            lastTextCheckAt = Date()
+            if textCheck() {
+                return WaitResult(matched: true, until: "text_matched", elapsedMs: Int(Date().timeIntervalSince(start) * 1000), eventsSeen: 0, lastActivityAt: JsonCodec.isoNow())
+            }
+        }
+
         while Date() < deadline {
             if cancelFlag() {
                 throw DriverError(.actionFailed, "Wait cancelled by kill_switch or daemon shutdown.")
@@ -396,7 +413,9 @@ public final class DarwinEventWaiter {
                     return WaitResult(matched: true, until: "text_matched", elapsedMs: Int(Date().timeIntervalSince(start) * 1000), eventsSeen: count, lastActivityAt: JsonCodec.isoNow())
                 }
             }
-            if normUntil != "ax_change" && stallMs > 0 && idleSinceLastMs >= stallMs {
+            // In text-wait mode, Chromium/WebKit AXWebArea pages often emit zero app-level AXObserver events
+            // while loading; only treat quiet intervals as a stall once active AX events have been observed.
+            if Self.shouldCheckStall(until: normUntil, stallMs: stallMs, eventsSeen: count) && idleSinceLastMs >= stallMs {
                 throw DriverError(.stalled, "No UI progress detected for \(idleSinceLastMs)ms (stall_ms=\(stallMs)).", hint: "Inspect current state with 'agent-driver snapshot'.")
             }
         }

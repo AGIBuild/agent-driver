@@ -18,10 +18,10 @@
     "Do NOT modify or close any pre-existing TextEdit window.",
     "Do NOT call pbcopy/pbpaste directly; rely strictly on agent-driver's built-in paste guard."
   ],
-  "goal_prompt": "在保持系统剪贴板原有内容完全不被破坏、且操作完成后焦点自动切回原应用的前提下，使用粘贴模式向一个临时 `TextEdit` 文档写入一段超过 300 字符的多行长文本，随后无痕关闭该临时文档。",
+  "goal_prompt": "While preserving the existing system clipboard contents losslessly and automatically restoring focus to the prior foreground app afterward, paste a multi-line payload exceeding 300 characters into a temporary `TextEdit` document, then close that temporary document cleanly.",
   "checks": [
-    { "id": "S3.paste-restores", "desc": "paste 恢复焦点与剪贴板", "match": { "cmd": "input.paste" }, "expect": { "focus_restored": true, "clipboard_restored": true } },
-    { "id": "S3.paste-latency", "desc": "paste 端到端 < 800 ms", "match": { "cmd": "input.paste" }, "expect": { "_exit": 0, "_dur_ms": { "$lt": 800 } }, "capabilities": ["CAP-PASTE-LATENCY"] }
+    { "id": "S3.paste-restores", "desc": "Paste restores both focus and clipboard", "match": { "cmd": "input.paste" }, "expect": { "focus_restored": true, "clipboard_restored": true } },
+    { "id": "S3.paste-latency", "desc": "Paste completes end-to-end in < 800 ms", "match": { "cmd": "input.paste" }, "expect": { "_exit": 0, "_dur_ms": { "$lt": 800 } }, "capabilities": ["CAP-PASTE-LATENCY"] }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },

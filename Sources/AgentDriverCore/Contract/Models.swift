@@ -354,6 +354,7 @@ public final class SemanticNode {
     public let states: [String]
     public let bounds: RectDTO?
     public let isActionable: Bool
+    public let isLiveStatus: Bool
     public let isContainer: Bool
     public let totalChildCount: Int
     public let shownRange: (Int, Int)?
@@ -370,6 +371,7 @@ public final class SemanticNode {
         states: [String] = [],
         bounds: RectDTO? = nil,
         isActionable: Bool = false,
+        isLiveStatus: Bool = false,
         isContainer: Bool = false,
         totalChildCount: Int = 0,
         shownRange: (Int, Int)? = nil,
@@ -385,6 +387,7 @@ public final class SemanticNode {
         self.states = states
         self.bounds = bounds
         self.isActionable = isActionable
+        self.isLiveStatus = isLiveStatus
         self.isContainer = isContainer
         self.totalChildCount = totalChildCount
         self.shownRange = shownRange
@@ -504,18 +507,20 @@ public struct CaptureResult {
     public let height: Int
     public let byteCount: Int
     public let windowBounds: RectDTO
+    public let permissions: String?
 
-    public init(path: String, format: String, width: Int, height: Int, byteCount: Int, windowBounds: RectDTO) {
+    public init(path: String, format: String, width: Int, height: Int, byteCount: Int, windowBounds: RectDTO, permissions: String? = nil) {
         self.path = path
         self.format = format
         self.width = width
         self.height = height
         self.byteCount = byteCount
         self.windowBounds = windowBounds
+        self.permissions = permissions
     }
 
     public func toDict() -> [String: Any] {
-        [
+        var out: [String: Any] = [
             "path": path,
             "format": format,
             "width": width,
@@ -523,6 +528,10 @@ public struct CaptureResult {
             "bytes": byteCount,
             "window_bounds": windowBounds.toDict()
         ]
+        if let perms = permissions, !perms.isEmpty {
+            out["permissions"] = perms
+        }
+        return out
     }
 }
 
@@ -556,13 +565,25 @@ public struct OcrBlock {
 
 public struct OcrResult {
     public let blocks: [OcrBlock]
+    public let totalCount: Int
+    public let truncated: Bool
     public let compactText: String
     public let imageWidth: Int
     public let imageHeight: Int
     public let capturePath: String?
 
-    public init(blocks: [OcrBlock], compactText: String, imageWidth: Int, imageHeight: Int, capturePath: String? = nil) {
+    public init(
+        blocks: [OcrBlock],
+        totalCount: Int? = nil,
+        truncated: Bool = false,
+        compactText: String,
+        imageWidth: Int,
+        imageHeight: Int,
+        capturePath: String? = nil
+    ) {
         self.blocks = blocks
+        self.totalCount = totalCount ?? blocks.count
+        self.truncated = truncated
         self.compactText = compactText
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
@@ -572,6 +593,8 @@ public struct OcrResult {
     public func toDict() -> [String: Any] {
         var out: [String: Any] = [
             "count": blocks.count,
+            "total_count": totalCount,
+            "truncated": truncated,
             "image_width": imageWidth,
             "image_height": imageHeight,
             "tree": compactText,

@@ -2,6 +2,7 @@ import AgentDriverCore
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 
 /// Single owner of macOS `AppLifecyclePort` and `WindowManagerPort`.
@@ -14,8 +15,40 @@ public final class DarwinAppWindowService {
         self.input = input
     }
 
+    /// Live running applications via kernel `proc_listallpids` + direct `NSRunningApplication(processIdentifier:)`,
+    /// avoiding stale `NSWorkspace.shared.runningApplications` caches in headless daemons without a main RunLoop.
+    public func liveRunningApplications() -> [NSRunningApplication] {
+        var seenPids = Set<Int32>()
+        var result: [NSRunningApplication] = []
+
+        func appendIfLive(_ pid: Int32) {
+            guard pid > 0, !seenPids.contains(pid) else { return }
+            guard kill(pid, 0) == 0 || errno == EPERM else { return }
+            seenPids.insert(pid)
+            if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
+                result.append(app)
+            }
+        }
+
+        let estimated = proc_listallpids(nil, 0)
+        if estimated > 0 {
+            let cap = max(Int(estimated) + 128, 512)
+            var pids = [pid_t](repeating: 0, count: cap)
+            let filled = proc_listallpids(&pids, Int32(cap * MemoryLayout<pid_t>.stride))
+            let safeCount = min(max(0, Int(filled)), pids.count)
+            for idx in 0..<safeCount {
+                appendIfLive(pids[idx])
+            }
+        }
+
+        for app in NSWorkspace.shared.runningApplications {
+            appendIfLive(app.processIdentifier)
+        }
+        return result
+    }
+
     public func listApps(runningOnly: Bool) throws -> [AppInfo] {
-        let apps = NSWorkspace.shared.runningApplications
+        let apps = liveRunningApplications()
         let cgList = ax.cgWindowList()
         var winCountByPid: [Int32: Int] = [:]
         for w in cgList {
@@ -43,14 +76,16 @@ public final class DarwinAppWindowService {
     }
 
     public func resolveApp(_ query: TargetQuery) throws -> CanonicalTarget {
-        let running = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
-
         if let pid = query.pid {
-            guard let app = running.first(where: { $0.processIdentifier == pid }) else {
+            guard pid > 0, (kill(pid, 0) == 0 || errno == EPERM),
+                  let app = NSRunningApplication(processIdentifier: pid),
+                  !app.isTerminated else {
                 throw DriverError(.targetNotFound, "No running application found with pid \(pid).")
             }
             return makeTarget(app)
         }
+
+        let running = liveRunningApplications()
 
         if let bid = query.bundleId, !bid.isEmpty {
             let matches = running.filter { ($0.bundleIdentifier ?? "").caseInsensitiveCompare(bid) == .orderedSame }
@@ -216,7 +251,8 @@ public final class DarwinAppWindowService {
 
             let ownerName = (w[kCGWindowOwnerName as String] as? String) ?? ""
             let cgTitle = (w[kCGWindowName as String] as? String) ?? ""
-            let title = !cgTitle.isEmpty ? cgTitle : (titleBag.titlesByWindowId[wid] ?? "")
+            let axTitle = titleBag.titlesByWindowId[wid] ?? ""
+            let title = !axTitle.isEmpty ? axTitle : cgTitle
             let appObj = NSRunningApplication(processIdentifier: pid)
             let bundleId = appObj?.bundleIdentifier ?? ""
             let isHidden = appObj?.isHidden ?? false
@@ -298,6 +334,16 @@ public final class DarwinAppWindowService {
         return out
     }
 
+    /// Chooses the default target window when no explicit `--window-id` or `--window` title is specified,
+    /// preferring a primary `AXWindow` over transient attached modal sheets (e.g. XPC `NSOpenPanel`).
+    public static func selectDefaultWindow(from wins: [WindowInfo], axWindowIds: Set<Int>) -> WindowInfo? {
+        guard !wins.isEmpty else { return nil }
+        if !axWindowIds.isEmpty, let primary = wins.first(where: { axWindowIds.contains($0.windowId) }) {
+            return primary
+        }
+        return wins.first
+    }
+
     public func resolveWindow(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo) {
         let appTarget = try resolveApp(query)
         let wins = try listWindows(target: TargetQuery(pid: appTarget.pid))
@@ -346,8 +392,11 @@ public final class DarwinAppWindowService {
             throw DriverError(.targetNotFound, "No window in '\(appTarget.name)' matched title '\(wTitle)'.")
         }
 
-        if let first = wins.first {
-            return (withWindow(appTarget, wid: first.windowId, title: first.title), first)
+        let axWinIds: Set<Int> = AXIsProcessTrusted()
+            ? Set(axWindowsForApp(pid: appTarget.pid).compactMap { ax.axWindowId(of: $0) })
+            : []
+        if let chosen = Self.selectDefaultWindow(from: wins, axWindowIds: axWinIds) {
+            return (withWindow(appTarget, wid: chosen.windowId, title: chosen.title), chosen)
         }
 
         if let axWin = axWindowsForApp(pid: appTarget.pid).first {

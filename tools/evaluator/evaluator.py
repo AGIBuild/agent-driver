@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from evalkit import recorder, views  # noqa: E402
+from evalkit import fixtures, recorder, views  # noqa: E402
 from evalkit.catalog import load_scenarios  # noqa: E402
 from evalkit.projection import Projector  # noqa: E402
 from evalkit.select import changed_files, select  # noqa: E402
@@ -48,7 +48,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--teardown", action="store_true", help="cleanup call: not counted, not graded")
     p.add_argument("argv", nargs=argparse.REMAINDER, help="-- <agent-driver arguments>")
 
+    p = sub.add_parser("run", help="short exec using active session from begin (no --run/--scenario needed)")
+    p.add_argument("--teardown", action="store_true", help="cleanup call: not counted, not graded")
+    p.add_argument("argv", nargs=argparse.REMAINDER, help="-- <agent-driver arguments>")
+
     command("end", "check invariants after teardown", run=True, scenario=True)
+
+    p = command("trace", "read local sanitized stdout trace for independent Judge audit", run=True)
+    p.add_argument("--scenario", help="optional scenario filter (e.g. S12)")
+
+    p = sub.add_parser("fixture", help="manage deterministic scenario test environments (start|stop|trigger-watch)")
+    p.add_argument("action", choices=["start", "stop", "trigger-watch"])
+    p.add_argument("--scenario", default="")
+    p.add_argument("--delay-ms", type=int, default=500)
 
     p = command("check", "record a manual assertion with evidence", run=True)
     p.add_argument("--id", required=True, dest="check_id")
@@ -97,8 +109,23 @@ def dispatch(args: argparse.Namespace) -> int:
     elif name == "exec":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         return recorder.exec_command(root, args.run, args.scenario, argv, args.teardown)
+    elif name == "run":
+        run_id, sid = recorder.load_active_session(root)
+        argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+        return recorder.exec_command(root, run_id, sid, argv, args.teardown)
     elif name == "end":
         emit(recorder.end(root, args.run, args.scenario))
+    elif name == "trace":
+        emit({"run_id": args.run, "entries": recorder.read_trace(root, args.run, args.scenario)})
+    elif name == "fixture":
+        if args.action == "trigger-watch":
+            emit(fixtures.trigger_watch(delay_ms=args.delay_ms))
+        elif not args.scenario:
+            raise EvalError("fixture start|stop requires --scenario <ID>")
+        elif args.action == "start":
+            emit(fixtures.start_fixture(args.scenario))
+        else:
+            emit(fixtures.stop_fixture(args.scenario))
     elif name == "check":
         recorder.record_check(root, args.run, args.check_id, args.passed, args.evidence)
     elif name == "judge":

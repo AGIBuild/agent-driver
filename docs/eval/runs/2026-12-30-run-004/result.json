@@ -42,7 +42,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 48.0,
       "judge_score": 8,
-      "notes": "doctor 走 autoStart 热升级；daemon stop 13.7ms 确定性等 UDS 关闭"
+      "notes": "doctor autoStart hot handoff; deterministic daemon stop UDS drain in 13.7ms"
     },
     {
       "id": "S1",
@@ -57,7 +57,7 @@
       "max_single_snapshot_chars": 1299,
       "p50_ms": 135.0,
       "judge_score": 7,
-      "notes": "post_to_pid 174ms 命中 changed_count: 3；menu File > New 因 AXPress 期间旧窗失焦早返旧窗 19590"
+      "notes": "post_to_pid hit changed_count: 3 in 174ms; menu File > New returned stale window 19590 due to early settle during AXPress"
     },
     {
       "id": "S2",
@@ -72,7 +72,7 @@
       "max_single_snapshot_chars": 1248,
       "p50_ms": 24.9,
       "judge_score": 8,
-      "notes": "act --op read 20.4ms 自愈，-32001/-32006 16-20ms 拦截"
+      "notes": "act --op read self-recovered in 20.4ms; -32001/-32006 rejected in 16-20ms"
     },
     {
       "id": "S3",
@@ -87,7 +87,7 @@
       "max_single_snapshot_chars": 1320,
       "p50_ms": 299.9,
       "judge_score": 8,
-      "notes": "无 --app windows 36.7ms 拿全 19/19 真实 AX 标题；543 字多行粘贴双守护通过（但切焦耗时 2,748ms 待优化）"
+      "notes": "Unfiltered windows enriched 19/19 AX titles in 36.7ms; 543-char multi-line paste passed both guards (2,748ms focus-switch latency flagged)"
     },
     {
       "id": "S4",
@@ -102,7 +102,7 @@
       "max_single_snapshot_chars": 7517,
       "p50_ms": 117.1,
       "judge_score": 8,
-      "notes": "紧凑 schema 直列 workspace.summary, ide.probe 免去 adapter list；Slack 快照 7,517 chars"
+      "notes": "Compact schema advertised workspace.summary and ide.probe removing extra adapter list step; Slack snapshot 7,517 chars"
     },
     {
       "id": "S5",
@@ -117,7 +117,7 @@
       "max_single_snapshot_chars": 1320,
       "p50_ms": 141.4,
       "judge_score": 8,
-      "notes": "Judge 7->8：post_to_pid 零抖动 141.4ms、kqueue 写后 14.0ms 唤醒、幂等重放 13.8ms"
+      "notes": "Judge 7->8: zero-flake post_to_pid 141.4ms, kqueue woke 14.0ms after write, idempotent replay 13.8ms"
     },
     {
       "id": "S6",
@@ -132,7 +132,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 16.8,
       "judge_score": 8,
-      "notes": "fail-closed -32004，且 --out /tmp/../etc/escape.png 在 TCC 之前即被 -32001 拦截 (16.7ms)"
+      "notes": "Failed closed -32004, and --out /tmp/../etc/escape.png rejected pre-TCC with -32001 in 16.7ms"
     },
     {
       "id": "S7",
@@ -147,7 +147,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 15.0,
       "judge_score": 8,
-      "notes": "daemon stop 15.4ms 同步排空，state.json 即时归零，585 行日志零明文"
+      "notes": "daemon stop drained synchronously in 15.4ms, state.json zeroed immediately, 585 log lines zero plaintext"
     }
   ],
   "capability_events": [

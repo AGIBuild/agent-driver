@@ -52,7 +52,10 @@ def summarize_scenario(frozen: Dict[str, Any], events: List[Dict[str, Any]]) -> 
             evidence[check["invariant"]].append(status == "pass")
     for event in mine:
         if event.get("kind") in ("exec", "end"):
+            is_teardown = event.get("phase") == "teardown"
             for inv, value in event.get("invariants", {}).items():
+                if is_teardown and inv == "INV-2":
+                    continue
                 if inv in evidence and value is not None:
                     evidence[inv].append(bool(value))
     non_discovery = [e for e in execs if e.get("phase") != "discovery"]

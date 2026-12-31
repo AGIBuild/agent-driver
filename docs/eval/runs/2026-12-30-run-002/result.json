@@ -42,7 +42,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 44.1,
       "judge_score": 8,
-      "notes": "热升级 ba6a0355f27ec80f 成功，帮助文案清晰，无 \\/ 转义"
+      "notes": "Hot handoff ba6a0355f27ec80f succeeded; clean help output without \\/ escapes"
     },
     {
       "id": "S1",
@@ -57,7 +57,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 119.0,
       "judge_score": 8,
-      "notes": "0 试错：post_to_pid 写中文+Emoji+换行、window --op close 返回 sheet_opened、Delete 返 window_closed 无重试"
+      "notes": "0 retries: post_to_pid typed CJK+Emoji+newline; window --op close returned sheet_opened; Delete returned window_closed with no retry"
     },
     {
       "id": "S2",
@@ -72,7 +72,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 67.0,
       "judge_score": 8,
-      "notes": "-32010 stale_ref 文案与 rev/mode 一致并 1 步自愈、shell.exec 拒接、-32006 宿主保护"
+      "notes": "-32010 stale_ref matched rev/mode with 1-step recovery; shell.exec rejected; -32006 host guard enforced"
     },
     {
       "id": "S3",
@@ -87,7 +87,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 552.0,
       "judge_score": 8,
-      "notes": "422 字符 5 行 paste 双守护通过；直接点 @e19 btn close -> Delete -> window_closed"
+      "notes": "422-char 5-line paste passed both clipboard & focus guards; direct @e19 btn close -> Delete -> window_closed"
     },
     {
       "id": "S4",
@@ -102,7 +102,7 @@
       "max_single_snapshot_chars": 7515,
       "p50_ms": 157.2,
       "judge_score": 7,
-      "notes": "adapter list 带 requires_target/usage；Slack 快照 7,515 chars (<= 8,200)；审计发现 Display 1 Dock 误报遮挡"
+      "notes": "adapter list includes requires_target/usage; Slack snapshot 7,515 chars (<= 8,200); audit exposed Display 1 Dock false occlusion"
     },
     {
       "id": "S5",
@@ -117,7 +117,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 109.0,
       "judge_score": 8,
-      "notes": "试错从 26 次降至 0 次；kqueue 无需 --app 在 513ms 唤醒；幂等重放返 replayed: true"
+      "notes": "Retries dropped from 26 to 0; app-less kqueue woke in 513ms; idempotency replay returned replayed: true"
     },
     {
       "id": "S6",
@@ -132,7 +132,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 33.7,
       "judge_score": 8,
-      "notes": "vision_ready: false 严格 fail-closed (-32004) + grant --with-vision 指引"
+      "notes": "vision_ready: false failed closed (-32004) with grant --with-vision hint"
     },
     {
       "id": "S7",
@@ -147,7 +147,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 25.7,
       "judge_score": 8,
-      "notes": "daemon stop 返回 daemon_pid，state.json 归零，日志零明文"
+      "notes": "daemon stop returned daemon_pid; state.json cleared; zero plaintext in log"
     }
   ],
   "capability_events": [

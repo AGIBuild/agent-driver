@@ -18,11 +18,11 @@
     "Do NOT modify or close any pre-existing TextEdit window.",
     "Clean up temporary TextEdit document and /tmp/agent-driver-eval-watch.txt after verification."
   ],
-  "goal_prompt": "对 `/tmp/agent-driver-eval-watch.txt` 启动事件驱动等待，由外部在 500ms 后追加一行内容并验证极速唤醒；另外对同一临时 `TextEdit` 文档使用相同的 `idempotency_key` 连续发送两次相同输入，验证只实际写入一次。",
+  "goal_prompt": "Start an event-driven file wait on `/tmp/agent-driver-eval-watch.txt`, append a line externally after 500 ms, and verify fast wakeup; also send two identical inputs with the same `idempotency_key` to a temporary `TextEdit` document and verify the text is written only once.",
   "checks": [
-    { "id": "S5.file-wake", "desc": "文件变更 < 2000 ms 唤醒", "match": { "cmd": "wait.file_change" }, "expect": { "matched": true, "elapsed_ms": { "$lt": 2000 } } },
-    { "id": "S5.replayed", "desc": "相同 idempotency_key 第二次返回 replayed", "match": { "cmd": "input.*" }, "mode": "any", "expect": { "replayed": true } },
-    { "id": "S5.single-write", "desc": "文档中只出现一份输入内容", "manual": true }
+    { "id": "S5.file-wake", "desc": "File change wakes wait in < 2000 ms", "match": { "cmd": "wait.file_change" }, "expect": { "matched": true, "elapsed_ms": { "$lt": 2000 } } },
+    { "id": "S5.replayed", "desc": "Duplicate idempotency_key returns replayed: true", "match": { "cmd": "input.*" }, "mode": "any", "expect": { "replayed": true } },
+    { "id": "S5.single-write", "desc": "Document contains only one copy of the typed payload", "manual": true }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },

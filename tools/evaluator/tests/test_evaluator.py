@@ -267,6 +267,45 @@ class EvaluatorTests(unittest.TestCase):
         self.assertEqual(snapshot["diagnostics"], [])
         self.assertEqual([c["id"] for c in snapshot["capabilities"] if not c["asserted_by"]], [])
 
+    def test_command_kind_infers_defaults_and_teardown_skips_inv2(self) -> None:
+        self.assertEqual(recorder.command_kind(["act", "--rev", "1", "--ref", "@e1"]), "act.press")
+        self.assertEqual(recorder.command_kind(["act", "--rev", "1", "--ref", "@e1", "--value", "hi"]), "act.set_value")
+        self.assertEqual(recorder.command_kind(["input", "--text", "hi"]), "input.type")
+        self.assertEqual(recorder.command_kind(["input", "--keys", "cmd+s"]), "input.hotkey")
+        self.assertEqual(recorder.command_kind(["input", "--path-json", "[[0,0],[1,1]]"]), "input.draw_path")
+        self.assertEqual(recorder.command_kind(["input", "--x", "1", "--y", "2", "--dx", "5"]), "input.drag_xy")
+        self.assertEqual(recorder.command_kind(["input", "--x", "1", "--y", "2"]), "input.click_xy")
+        self.assertEqual(recorder.command_kind(["wait", "--watch-file", "/tmp/a"]), "wait.file_change")
+        self.assertEqual(recorder.command_kind(["wait", "--text", "Done"]), "wait.text")
+        self.assertEqual(recorder.command_kind(["wait", "--idle-ms", "3000"]), "wait.human_idle")
+        self.assertEqual(recorder.command_kind(["wait", "--until", "text_appears", "--text", "X"]), "wait.text")
+        self.assertEqual(recorder.command_kind(["adapter", "exec", "web.probe"]), "adapter.web.probe")
+
+        # Teardown & app.quit focus shift must not trigger false INV-2 ROLLBACK; trace.local.jsonl redacts secrets
+        run_id = recorder.init_run(self.root, "smoke", ["S1"])["run_id"]
+        recorder.begin(self.root, run_id, "S1")
+        self.assertEqual(recorder.load_active_session(self.root), (run_id, "S1"))
+        with mock.patch.object(recorder, "_front_app", side_effect=["A", "A", "A", "B"]):
+            with mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO())):
+                recorder.exec_command(self.root, run_id, "S1", ["input", "--text", "top-secret-xyz"])
+                recorder.exec_command(self.root, run_id, "S1", ["app", "--app", "TextEdit", "--op", "quit"], teardown=True)
+        traces = recorder.read_trace(self.root, run_id, "S1")
+        self.assertEqual(len(traces), 2)
+        self.assertNotIn("top-secret-xyz", json.dumps(traces))
+        self.assertIn("post_to_pid", traces[0]["stdout"])
+
+        # INV-6 reports concrete leftover files on end
+        leaked_file = Path("/tmp/agent-driver-eval-unittest-leak.tmp")
+        leaked_file.write_text("x", encoding="utf-8")
+        self.addCleanup(leaked_file.unlink, True)
+        end_res = recorder.end(self.root, run_id, "S1")
+        self.assertFalse(end_res["INV-6"])
+        self.assertIn(str(leaked_file), end_res["leftovers"]["temp_files"])
+        live = Projector(self.root).build()["runs"][-1]
+        self.assertEqual(live["invariants"]["INV-2"], "pass")
+        self.assertRegex(run_id, r"^\d{4}-\d{2}-\d{2}-run-\d{3}$")
+        self.assertTrue(live["label"].startswith("Run #"))
+
 
 if __name__ == "__main__":
     unittest.main()

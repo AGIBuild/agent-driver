@@ -1,18 +1,18 @@
 # agent-driver
 
-macOS 原生桌面与应用控制 CLI（纯 Swift、零第三方依赖、底层 Unix Socket JSON-RPC 2.0），面向 AI Coding Agent（Cursor / GitHub Copilot / Claude Code / Codex）与自动化工作流。
+Native macOS desktop and application control CLI (pure Swift, zero third-party dependencies, Unix Domain Socket JSON-RPC 2.0) built for AI Coding Agents (Cursor / GitHub Copilot / Claude Code / Codex) and automation workflows.
 
-- **平台**：macOS 14+ Apple Silicon（`arm64`）
-- **输出契约**：`stdout` 默认单行紧凑 JSON（AI-Native），需要缩进阅读时加 `--pretty`；参数均提供合理默认值，仅在覆盖默认行为时显式传参
-- **安全不变量**：后台操控优先、剪贴板全类型无损还原、焦点自动还原、人类输入自动退让（`exit 5`）、稳定签名跨重编保留 TCC 授权
+- **Platform**: macOS 14+ Apple Silicon (`arm64`)
+- **Output Contract**: compact single-line JSON on `stdout` by default (AI-Native); pass `--pretty` for indented output; smart defaults everywhere so you only pass overrides explicitly
+- **Safety Invariants**: background-first control, lossless all-UTI clipboard restoration, automatic focus restoration, automatic yield on human input (`exit 5`), stable signature preserving TCC grants across rebuilds
 
 ---
 
-## 安装
+## Installation
 
-前置条件：Apple Silicon Mac（macOS 14+）；仅源码编译需要 Xcode Command Line Tools（`xcode-select --install`）。
+Prerequisites: Apple Silicon Mac (macOS 14+); Xcode Command Line Tools (`xcode-select --install`) are only required for building from source.
 
-### 1. 免源码一键安装（GitHub Release，推荐）
+### 1. Prebuilt One-Line Install (GitHub Release, Recommended)
 
 ```bash
 curl -fsSL https://github.com/AGIBuild/agent-driver/releases/latest/download/install.sh | bash
@@ -20,20 +20,20 @@ source ~/.zshrc
 agent-driver grant
 ```
 
-- 安装指定版本：`curl -fsSL https://raw.githubusercontent.com/AGIBuild/agent-driver/main/scripts/install.sh | bash -s -- --version v0.2.0`
-- 安装并立即引导授权（含可选视觉）：`curl -fsSL https://github.com/AGIBuild/agent-driver/releases/latest/download/install.sh | bash -s -- --with-vision`
+- Install a specific release: `curl -fsSL https://raw.githubusercontent.com/AGIBuild/agent-driver/main/scripts/install.sh | bash -s -- --version v0.2.0`
+- Install and launch permission guidance immediately (with optional Vision): `curl -fsSL https://github.com/AGIBuild/agent-driver/releases/latest/download/install.sh | bash -s -- --with-vision`
 
-### 2. 免源码离线安装（CI 构建产物）
+### 2. Offline Install (CI Build Artifact)
 
-每次 CI（`main` / PR）都会产出 `agent-driver-darwin-arm64` 产物（含 `agent-driver-darwin-arm64.tar.gz`、`.sha256`、`install.sh`）。在 [GitHub Actions](https://github.com/AGIBuild/agent-driver/actions) 下载后执行：
+Every CI run (`main` / PR) publishes an `agent-driver-darwin-arm64` artifact (containing `agent-driver-darwin-arm64.tar.gz`, `.sha256`, and `install.sh`). After downloading from [GitHub Actions](https://github.com/AGIBuild/agent-driver/actions):
 
 ```bash
 tar -xzf agent-driver-darwin-arm64.tar.gz && ./install.sh
-# 或校验 SHA-256 直接从压缩包安装：
+# Or verify SHA-256 and install directly from the archive:
 ./install.sh --archive agent-driver-darwin-arm64.tar.gz
 ```
 
-### 3. 源码安装
+### 3. Build from Source
 
 ```bash
 git clone https://github.com/AGIBuild/agent-driver.git
@@ -42,155 +42,157 @@ cd agent-driver
 source ~/.zshrc
 ```
 
-- 本地生成预编译安装包：`./scripts/package-macos.sh`（输出至 `dist/`）
-- 仅安装不改 shell profile：追加 `--no-path`
+- Package a local release tarball: `./scripts/package-macos.sh` (outputs to `dist/`)
+- Skip modifying shell profile: append `--no-path`
 
-### 固定文件路径
+### Fixed File Paths
 
-| 项目 | 路径 | 快速定位 |
+| Item | Path | Quick Locate |
 | --- | --- | --- |
-| App Bundle（TCC 授权主体） | `~/Library/Caches/agibuild/agent-driver/AgentDriver.app` | `open -R "$HOME/Library/Caches/agibuild/agent-driver/AgentDriver.app"` |
-| CLI 入口 | `~/.local/bin/agent-driver` | `which agent-driver` |
+| App Bundle (TCC grant subject) | `~/Library/Caches/agibuild/agent-driver/AgentDriver.app` | `open -R "$HOME/Library/Caches/agibuild/agent-driver/AgentDriver.app"` |
+| CLI Entrypoint | `~/.local/bin/agent-driver` | `which agent-driver` |
 | Daemon Socket | `~/Library/Caches/agibuild/agent-driver/v1/driver.sock` | `agent-driver daemon` |
-| 运行日志 | `~/Library/Caches/agibuild/agent-driver/v1/driver.log` | `tail -n 30 "$HOME/Library/Caches/agibuild/agent-driver/v1/driver.log"` |
-| 截图目录（`0600`） | `~/Library/Caches/agibuild/agent-driver/v1/captures` | `ls -la "$HOME/Library/Caches/agibuild/agent-driver/v1/captures"` |
+| Runtime Log | `~/Library/Caches/agibuild/agent-driver/v1/driver.log` | `tail -n 30 "$HOME/Library/Caches/agibuild/agent-driver/v1/driver.log"` |
+| Captures Directory (`0600`) | `~/Library/Caches/agibuild/agent-driver/v1/captures` | `ls -la "$HOME/Library/Caches/agibuild/agent-driver/v1/captures"` |
 
 ---
 
-## 一次性权限授权
+## One-Time Permission Grant
 
 ```bash
-agent-driver grant                # 必需：辅助功能 + 输入监控（默认等待 120s，可 --wait-sec 覆盖）
-agent-driver grant --with-vision  # 可选：追加屏幕录制（本地视觉抓图 / OCR，零云端上传）
+agent-driver grant                # Required: Accessibility + Input Monitoring (default wait 120s, override via --wait-sec)
+agent-driver grant --with-vision  # Optional: also add Screen Recording (local capture / Apple Vision OCR, zero cloud upload)
 ```
 
-执行后：自动注册权限请求、在 Finder 选中 `AgentDriver.app`、依次打开对应系统设置页；`stderr` 输出 NDJSON 进度事件，全部授权后 `stdout` 返回 JSON 并自动重启守护进程。
+Automatically registers TCC prompts, reveals `AgentDriver.app` in Finder, opens the corresponding System Settings panes, streams compact NDJSON progress on `stderr`, and restarts the daemon once all requested permissions are granted.
 
-| 权限 | 系统设置路径 | 级别 |
+| Permission | System Settings Path | Level |
 | --- | --- | --- |
-| 辅助功能 | 隐私与安全性 → 辅助功能（`Privacy & Security → Accessibility`） | 必需 |
-| 输入监控 | 隐私与安全性 → 输入监控（`Privacy & Security → Input Monitoring`） | 必需 |
-| 屏幕录制 | 隐私与安全性 → 屏幕与系统音频录制（`Privacy & Security → Screen & System Audio Recording`） | 可选 |
+| Accessibility | `Privacy & Security → Accessibility` | Required |
+| Input Monitoring | `Privacy & Security → Input Monitoring` | Required |
+| Screen Recording | `Privacy & Security → Screen & System Audio Recording` | Optional |
 
-### 系统设置未自动列出 `AgentDriver.app` 时的添加方式
+### If `AgentDriver.app` Is Not Listed Automatically in System Settings
 
-任选其一：
+Choose either option:
 
-1. **拖拽**：执行 `open -R "$HOME/Library/Caches/agibuild/agent-driver/AgentDriver.app"`，将 Finder 中选中的 `AgentDriver.app` 拖入权限列表并开启开关。
-2. **路径直达**：
+1. **Drag & Drop**: Run `open -R "$HOME/Library/Caches/agibuild/agent-driver/AgentDriver.app"`, drag the selected `AgentDriver.app` into the permission list, and toggle it on.
+2. **Go to Path**:
    ```bash
    printf '%s' "$HOME/Library/Caches/agibuild/agent-driver/AgentDriver.app" | pbcopy
    ```
-   在权限列表点 `+` → 按 `⌘ + ⇧ + G` → `⌘ + V` 粘贴路径 → 打开 → 开启开关。
+   Click `+` in the permission list → press `⌘ + ⇧ + G` → `⌘ + V` to paste → Open → toggle on.
 
-### 校验就绪
+### Verify Readiness
 
 ```bash
 agent-driver doctor
 ```
 
-返回 `{"ok":true,"tcc_ax":true,"tcc_post_event":true,"tcc_screen_recording":true,"vision_ready":true,...}` 即就绪（未开视觉时 `tcc_screen_recording` 为 `false`，`ok` 仍为 `true`）。
+Ready when `{"ok":true,"tcc_ax":true,"tcc_post_event":true,"tcc_screen_recording":true,"vision_ready":true,...}` (`ok` remains `true` when optional `tcc_screen_recording` is `false`).
 
 ---
 
-## 常用命令（默认参数优先）
+## Common Commands (Defaults First)
 
-### 发现与感知
+### Discovery & Perception
 
 ```bash
-agent-driver apps                                     # 运行中的 GUI 应用
-agent-driver windows --app ChatGPT                    # 窗口列表（含多屏负坐标、遮挡率、最小化窗口）
-agent-driver adapter exec workspace.summary           # 多屏工作区概览 + 人类空闲毫秒数
-agent-driver adapter exec ide.probe --app ChatGPT     # 探测 AX 暴露度与推荐层级（ax_semantic / vision_ocr）
-agent-driver snapshot --app ChatGPT                   # 紧凑 @eN 语义树（<= 8,200 字符）
-agent-driver snapshot --app ChatGPT --query "Send"    # 关键字过滤定位
-agent-driver snapshot --app ChatGPT --diff            # 增量 Diff
+agent-driver apps                                        # Running GUI applications
+agent-driver windows --app ChatGPT                       # Windows (multi-display negative coords, occlusion, minimized)
+agent-driver adapter exec workspace.summary              # Multi-display workspace inventory + human idle ms
+agent-driver adapter exec ide.probe --app ChatGPT        # Probe AX exposure & recommended tier (ax_semantic / vision_ocr)
+agent-driver adapter exec web.probe --app "Google Chrome" # Probe browser URL, tabs, AXWebArea & attached sheets
+agent-driver snapshot --app ChatGPT                      # Compact @eN semantic tree (<= 8,200 chars)
+agent-driver snapshot --app "Google Chrome" --scope web  # Active AXWebArea only (omits browser chrome & ghost tabs)
+agent-driver snapshot --app ChatGPT --query "Send"       # Keyword-filtered lookup
+agent-driver snapshot --app ChatGPT --diff               # Incremental diff (includes live status/alert text)
 ```
 
-### 语义动作与原生菜单
+### Semantic Actions & Native Menus
 
 ```bash
-agent-driver menu --app TextEdit --path File New              # 调用菜单栏（0 窗口可用）
-agent-driver act --app ChatGPT --rev 2 --ref @e80             # 默认 --op press
-agent-driver act --app TextEdit --rev 1 --ref @e5 --value "Hi" # 有 --value 时默认 --op set_value
-agent-driver act --app TextEdit --rev 1 --ref @e5 --op read   # 显式覆盖：读取未截断全文
+agent-driver menu --app TextEdit --path File New              # Invoke menu bar (works even with 0 windows)
+agent-driver act --app ChatGPT --rev 2 --ref @e80             # Defaults to --op press
+agent-driver act --app TextEdit --rev 1 --ref @e5 --value "Hi" # Defaults to --op set_value when --value is passed
+agent-driver act --app TextEdit --rev 1 --ref @e5 --op read   # Explicit override: read full untruncated text
 ```
 
-### 输入与连续轨迹绘画
+### Input & Continuous Path Drawing
 
 ```bash
-agent-driver input --app TextEdit --text "Hello 你好"          # 默认 --op type（后台 post_to_pid，不抢焦点）
-agent-driver input --app TextEdit --keys cmd+s                # 默认 --op hotkey
-agent-driver input --app ChatGPT --op paste --text "继续" --idempotency-key "t2" --return-diff
+agent-driver input --app TextEdit --text "Hello world"        # Defaults to --op type (background post_to_pid)
+agent-driver input --app TextEdit --keys cmd+s                # Defaults to --op hotkey
+agent-driver input --app ChatGPT --op paste --text "Continue" --idempotency-key "t2" --return-diff
 agent-driver input --app "Google Chrome" --coord-space normalized \
   --path-json '[[0.50,0.22],[0.62,0.78],[0.25,0.42],[0.75,0.42],[0.38,0.78],[0.50,0.22]]'
-  # 有 --path-json 时默认 --op draw_path，自动按线段长度平滑插值（可显式 --steps / --duration-ms 覆盖）
+  # Defaults to --op draw_path with adaptive length-based interpolation (override via --steps / --duration-ms)
 ```
 
-### 事件驱动等待
+### Event-Driven Waits
 
 ```bash
-agent-driver wait --app ChatGPT --text "ChatGPT said:"        # 自动推导 --until text
-agent-driver wait --watch-file /tmp/output.json               # 自动推导 --until file_change（kqueue）
-agent-driver wait --until human_idle                          # 默认 --idle-ms 3000，或直接 --idle-ms 5000
-agent-driver wait --app ChatGPT --until idle                  # 等待 AX 事件静默
+agent-driver wait --app ChatGPT --text "ChatGPT said:"        # Auto-infers --until text
+agent-driver wait --watch-file /tmp/output.json               # Auto-infers --until file_change (kqueue)
+agent-driver wait --until human_idle                          # Defaults to --idle-ms 3000, or pass --idle-ms 5000
+agent-driver wait --app ChatGPT --until idle                  # Wait for AX events to settle
 ```
 
-### 本地视觉（需屏幕录制权限）
+### Local Vision (Requires Screen Recording)
 
 ```bash
-agent-driver vision capture --app ChatGPT                     # 默认 PNG 存入 v1/captures/（0600，可 --out 覆盖）
-agent-driver vision ocr --app ChatGPT                         # 默认 en-US,zh-Hans，返回 @oN 与点击坐标
+agent-driver vision capture --app ChatGPT                     # Saves PNG to v1/captures/ (0600, override via --out)
+agent-driver vision ocr --app ChatGPT                         # Defaults to en-US,zh-Hans; returns @oN + click_xy
 ```
 
-### 制动与守护进程
+### Emergency Stop & Daemon
 
 ```bash
-agent-driver kill-switch        # 终止进行中的 wait/draw_path 并释放所有按住的键鼠
-agent-driver daemon             # 默认 status（支持 restart / stop）
+agent-driver kill-switch        # Cancel in-flight waits/draw_path and release all held keys/buttons
+agent-driver daemon             # Defaults to status (also supports restart / stop)
 ```
 
 ---
 
-## AI Agent 接入契约
+## AI Agent Integration Contract
 
 ```bash
-agent-driver schema             # 全量命令、选项、错误码与退出码（< 7 KB 紧凑 JSON）
-agent-driver schema input       # 单命令完整定义
+agent-driver schema             # Full commands, options, error codes & exit codes (< 7 KB compact JSON)
+agent-driver schema input       # Detailed definition for one command
 ```
 
-| 退出码 | 状态 | 处理动作 |
+| Exit Code | Status | Action |
 | --- | --- | --- |
-| `0` | `ok` | 消费 JSON 结果 |
-| `1` | `error` | 按 `error_class` 分支：`permission` → `grant`；`stale_ref` → 用响应内新 `rev` 重试；`config` → 修正参数 |
-| `2` | `timeout` / `stalled` | `snapshot` 检查状态或增大 `--timeout-ms` |
-| `3` | `circuit_breaker` | 停止循环 |
-| `4` | `interactive_blocker` | 处理交互卡片 |
-| `5` | `human_override` | 执行 `agent-driver wait --until human_idle` 后重新校验上下文再继续 |
+| `0` | `ok` | Consume JSON result |
+| `1` | `error` | Branch on `error_class`: `permission` → `grant`; `stale_ref` → retry with refreshed `rev`/`tree`; `config` → fix args |
+| `2` | `timeout` / `stalled` | Run `snapshot` to inspect state or increase `--timeout-ms` |
+| `3` | `circuit_breaker` | Stop retry loop |
+| `4` | `interactive_blocker` | Handle interactive prompt |
+| `5` | `human_override` | Run `agent-driver wait --until human_idle`, re-verify context, then resume |
 
 ---
 
-## 故障排查
+## Troubleshooting
 
-| 现象 | 原因 | 修复命令 |
+| Symptom | Cause | Fix |
 | --- | --- | --- |
-| `command not found: agent-driver` | `~/.local/bin` 未在 `PATH` | `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc` |
-| 已勾选权限但 `doctor` 仍为 `false` | 守护进程沿用旧 TCC 缓存 | `agent-driver daemon restart && agent-driver doctor` |
-| 重装后勾选无效 | 系统设置残留旧条目 | 在系统设置选中 `AgentDriver.app` 点 `-` 移除，再执行 `agent-driver grant` |
-| `quarantine_present: true` | 下载包带隔离属性 | `xattr -dr com.apple.quarantine "$HOME/Library/Caches/agibuild/agent-driver/AgentDriver.app"` |
-| `self_control_blocked` | 命中宿主 IDE 自控保护 | 改控外部应用，或显式传 `--allow-self-control` |
-| `exit 5 (human_override)` | 用户正在操作键鼠 | `agent-driver wait --until human_idle` |
+| `command not found: agent-driver` | `~/.local/bin` not in `PATH` | `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc` |
+| Permissions granted but `doctor` still reports `false` | Running daemon holds old TCC cache | `agent-driver daemon restart && agent-driver doctor` |
+| Toggle has no effect after reinstall | Stale entry in System Settings | Select `AgentDriver.app` in System Settings, click `-` to remove, then re-run `agent-driver grant` |
+| `quarantine_present: true` | Downloaded bundle has quarantine xattr | `xattr -dr com.apple.quarantine "$HOME/Library/Caches/agibuild/agent-driver/AgentDriver.app"` |
+| `self_control_blocked` | Host IDE self-control guard triggered | Target an external app, or explicitly pass `--allow-self-control` |
+| `exit 5 (human_override)` | Human is actively using keyboard/mouse | `agent-driver wait --until human_idle` |
 
 ---
 
-## 开发与验证
+## Development & Verification
 
 ```bash
-swift test -Xswiftc -warnings-as-errors            # 全量单元测试
-./scripts/build-macos.sh                           # 编译、稳定签名并热部署
-python3 tools/evaluator/evaluator.py validate      # 校验评估场景
+swift test -Xswiftc -warnings-as-errors            # Full unit test suite
+./scripts/build-macos.sh                           # Build, stable-sign, and hot-deploy
+python3 tools/evaluator/evaluator.py validate      # Validate evaluation catalog & runs
 python3 -m unittest discover -s tools/evaluator/tests
-python3 tools/evaluator/evaluator.py dashboard     # 本地只读看板（http://127.0.0.1:8765）
+python3 tools/evaluator/evaluator.py dashboard     # Local read-only dashboard (http://127.0.0.1:8765)
 ```
 
-相关文档：[架构设计](./docs/design/agent-driver-product-design.md) · [AI-Native 评估规范](./docs/design/agent-driver-ai-eval-spec.md) · [Evaluator 说明](./docs/eval/README.md) · [RPC Schema](./schemas/rpc-v1.json)
+Related docs: [Product & Architecture Design](./docs/design/agent-driver-product-design.md) · [AI-Native Eval Spec](./docs/design/agent-driver-ai-eval-spec.md) · [Evaluator Guide](./docs/eval/README.md) · [RPC Schema](./schemas/rpc-v1.json)

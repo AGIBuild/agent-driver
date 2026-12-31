@@ -38,7 +38,7 @@ public final class DarwinVisionService {
         let destURL = try VisionValidation.validateOutputPath(outputPath, format: normFormat, createCapturesDir: true)
         let (resolved, winInfo) = try appWindows.resolveWindow(target)
         let cgImage = try captureSingleWindowImage(windowId: winInfo.windowId, maxDimension: max(256, min(maxDimension, 4096)))
-        let byteCount = try writeImage(cgImage, to: destURL, format: normFormat)
+        let (byteCount, permissions) = try writeImageVerified(cgImage, to: destURL, format: normFormat)
 
         let res = CaptureResult(
             path: destURL.path,
@@ -46,7 +46,8 @@ public final class DarwinVisionService {
             width: cgImage.width,
             height: cgImage.height,
             byteCount: byteCount,
-            windowBounds: winInfo.bounds
+            windowBounds: winInfo.bounds,
+            permissions: permissions
         )
         return (resolved, res)
     }
@@ -56,6 +57,28 @@ public final class DarwinVisionService {
         languages: [String],
         keepImage: Bool,
         minConfidence: Double
+    ) throws -> (CanonicalTarget, OcrResult) {
+        try ocrWindow(
+            target: target,
+            languages: languages,
+            keepImage: keepImage,
+            minConfidence: minConfidence,
+            query: nil,
+            offset: 0,
+            maxBlocks: 80,
+            maxChars: 6800
+        )
+    }
+
+    public func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int
     ) throws -> (CanonicalTarget, OcrResult) {
         try VisionValidation.validateMinConfidence(minConfidence)
         try requireScreenRecordingTrust()
@@ -71,27 +94,89 @@ public final class DarwinVisionService {
             savedPath = destURL.path
         }
 
-        let blocks = try recognizeTextBlocks(
+        let allBlocks = try recognizeTextBlocks(
             cgImage: cgImage,
             windowBounds: winInfo.bounds,
             languages: languages,
             minConfidence: minConfidence
         )
 
-        var lines = ["# win:\(winInfo.windowId) app:\(resolved.bundleId) ocr_blocks:\(blocks.count)"]
-        for b in blocks {
-            let esc = SnapshotEngine.escapeQuoted(SnapshotEngine.truncateText(b.text, limit: 120))
-            lines.append("\(b.ref) \"\(esc)\" [\(b.windowRect.x),\(b.windowRect.y),\(b.windowRect.w),\(b.windowRect.h)] click=(\(b.screenCenterX),\(b.screenCenterY))")
-        }
+        let budgeted = Self.applyOcrBudget(
+            blocks: allBlocks,
+            windowId: winInfo.windowId,
+            bundleId: resolved.bundleId,
+            query: query,
+            offset: offset,
+            maxBlocks: maxBlocks,
+            maxChars: maxChars
+        )
 
         let res = OcrResult(
-            blocks: blocks,
-            compactText: lines.joined(separator: "\n"),
+            blocks: budgeted.blocks,
+            totalCount: budgeted.totalCount,
+            truncated: budgeted.truncated,
+            compactText: budgeted.compactText,
             imageWidth: cgImage.width,
             imageHeight: cgImage.height,
             capturePath: savedPath
         )
         return (resolved, res)
+    }
+
+    /// Context-budgeted OCR projection mirroring `SnapshotEngine`: filters by optional `--query`,
+    /// slices from `--offset`, and caps combined `tree` + `blocks` JSON footprint strictly within `maxChars`.
+    public static func applyOcrBudget(
+        blocks allBlocks: [OcrBlock],
+        windowId: Int,
+        bundleId: String,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int
+    ) -> (blocks: [OcrBlock], totalCount: Int, truncated: Bool, compactText: String) {
+        let qLower = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let filtered = qLower.isEmpty ? allBlocks : allBlocks.filter { $0.text.lowercased().contains(qLower) }
+        let totalCount = filtered.count
+        let safeOffset = max(0, min(offset, totalCount))
+        let safeMaxBlocks = max(1, maxBlocks)
+        let safeMaxChars = max(512, maxChars)
+
+        let header = "# win:\(windowId) app:\(bundleId) ocr_blocks:\(totalCount)"
+        let footerReserve = 96
+        // Reserve ~360 chars for envelope metadata (target, image dims, keys, JSON syntax).
+        var usedBudget = header.count + 360
+        var emitted: [OcrBlock] = []
+        var lines: [String] = [header]
+        var truncated = false
+
+        for idx in safeOffset..<totalCount {
+            if emitted.count >= safeMaxBlocks {
+                truncated = true
+                break
+            }
+            let b = filtered[idx]
+            let esc = SnapshotEngine.escapeQuoted(SnapshotEngine.truncateText(b.text, limit: 120))
+            let line = "\(b.ref) \"\(esc)\" [\(b.windowRect.x),\(b.windowRect.y),\(b.windowRect.w),\(b.windowRect.h)] click=(\(b.screenCenterX),\(b.screenCenterY))"
+            // Estimate combined JSON cost of both `tree` line and `blocks` JSON object.
+            let blockJsonEstimate = 128 + esc.count
+            let entryCost = line.count + 2 + blockJsonEstimate
+            if !emitted.isEmpty && usedBudget + entryCost + footerReserve > safeMaxChars {
+                truncated = true
+                break
+            }
+            usedBudget += entryCost
+            emitted.append(b)
+            lines.append(line)
+        }
+
+        if safeOffset > 0 || safeOffset + emitted.count < totalCount {
+            truncated = true
+        }
+        if truncated {
+            let nextOff = safeOffset + emitted.count
+            lines.append("# truncated: true (showing \(emitted.count) of \(totalCount); use --query <text> or --offset \(nextOff))")
+        }
+        return (emitted, totalCount, truncated, lines.joined(separator: "\n"))
     }
 
     // MARK: - ScreenCaptureKit Single-Window Capture
@@ -163,6 +248,10 @@ public final class DarwinVisionService {
     }
 
     public func writeImage(_ image: CGImage, to url: URL, format: String) throws -> Int {
+        try writeImageVerified(image, to: url, format: format).byteCount
+    }
+
+    public func writeImageVerified(_ image: CGImage, to url: URL, format: String) throws -> (byteCount: Int, permissions: String) {
         let data = NSMutableData()
         let uti: CFString = (format == "jpeg") ? (UTType.jpeg.identifier as CFString) : (UTType.png.identifier as CFString)
         guard let dest = CGImageDestinationCreateWithData(data, uti, 1, nil) else {
@@ -218,6 +307,12 @@ public final class DarwinVisionService {
             }
         }
 
+        var tmpStat = stat()
+        guard fstat(tmpFd, &tmpStat) == 0 else {
+            throw DriverError(.actionFailed, "Failed to verify permissions on capture file (errno=\(errno)).")
+        }
+        let verifiedPerms = String(format: "%04o", Int(tmpStat.st_mode & 0o777))
+
         var existingStat = stat()
         if fstatat(dirFd, leafName, &existingStat, AT_SYMLINK_NOFOLLOW) == 0 {
             let kind = existingStat.st_mode & S_IFMT
@@ -229,7 +324,7 @@ public final class DarwinVisionService {
             throw DriverError(.actionFailed, "Failed to atomically commit capture file '\(url.path)' (errno=\(errno)).")
         }
         committed = true
-        return data.length
+        return (data.length, verifiedPerms)
     }
 
     // MARK: - Apple Vision Local OCR

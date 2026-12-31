@@ -65,9 +65,9 @@ class ViewTests(unittest.TestCase):
         self.assertEqual([i["level"] for i in stable["attention"]], ["info"])
         broken = views.snapshot(model([run(1, build="same"), run(2, "fail", build="same")]))
         texts = " | ".join(i["text"] for i in broken["attention"])
-        self.assertIn("S1 上次通过、这次失败", texts)
-        self.assertIn("不稳定", texts)
-        self.assertIn("S1（1 个构建）", texts)
+        self.assertIn("S1 passed previously, failed now", texts)
+        self.assertIn("Flaky", texts)
+        self.assertIn("S1 (1 build)", texts)
         self.assertEqual(broken["health"][0]["flaky_builds"], 1)
 
     def test_glossary_covers_all_verdicts_gates_and_invariants(self) -> None:
@@ -76,6 +76,18 @@ class ViewTests(unittest.TestCase):
                     "mandatory", "regressed", "graduated", "clean", *(f"INV-{i}" for i in range(1, 8))):
             self.assertIn(key, gloss)
             self.assertTrue(gloss[key]["summary"])
+
+    def test_timeline_keeps_targeted_runs_that_cover_all_active_smoke(self) -> None:
+        full_targeted = {**run(1), "suite": "targeted", "cells": {"S1": {"result": "pass", "hash": "h"}, "S12": {"result": "pass", "hash": "h2"}}}
+        partial_targeted = {**run(2), "suite": "targeted", "cells": {"S12": {"result": "pass", "hash": "h2"}}}
+        m = {
+            "scenarios": [{"id": "S1", "title": "one", "suite": "smoke", "status": "active"}],
+            "runs": [full_targeted, partial_targeted],
+            "capabilities": [], "baseline": None, "diagnostics": [],
+        }
+        tl = views.timeline(m)
+        self.assertEqual(tl[0]["pass_rate"], 100.0)
+        self.assertIsNone(tl[1]["pass_rate"])
 
 
 if __name__ == "__main__":

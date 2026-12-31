@@ -20,6 +20,12 @@ final class MockPlatformDriver: PlatformDriver {
     var cancelSettleCalls = 0
     var lastSettleAnchorAtWaitStart: Bool? = nil
     var lastAdapterCall: (name: String, args: [String: Any])?
+    var lastWaitStallMs: Int? = nil
+    var lastWaitKeepA11y: Bool? = nil
+    var lastOcrQuery: String? = nil
+    var lastOcrOffset: Int? = nil
+    var lastOcrMaxBlocks: Int? = nil
+    var lastOcrMaxChars: Int? = nil
     var treeNodes: [SemanticNode]
     private var menuInvoked = false
 
@@ -195,7 +201,14 @@ final class MockPlatformDriver: PlatformDriver {
     func releaseAllHeld() {}
 
     func waitForEvent(target: CanonicalTarget, until: String, timeoutMs: Int, stallMs: Int, watchFile: String?, textNeedle: String?, cancelFlag: () -> Bool) throws -> WaitResult {
-        WaitResult(matched: true, until: until, elapsedMs: 12, eventsSeen: 1, lastActivityAt: "2026-12-30T00:00:00Z")
+        lastWaitStallMs = stallMs
+        return WaitResult(matched: true, until: until, elapsedMs: 12, eventsSeen: 1, lastActivityAt: "2026-12-30T00:00:00Z")
+    }
+
+    func waitForEvent(target: CanonicalTarget, until: String, timeoutMs: Int, stallMs: Int, watchFile: String?, textNeedle: String?, keepA11y: Bool, cancelFlag: () -> Bool) throws -> WaitResult {
+        lastWaitStallMs = stallMs
+        lastWaitKeepA11y = keepA11y
+        return WaitResult(matched: true, until: until, elapsedMs: 12, eventsSeen: 1, lastActivityAt: "2026-12-30T00:00:00Z")
     }
 
     // MARK: - Phase 2 AdapterPort
@@ -233,10 +246,18 @@ final class MockPlatformDriver: PlatformDriver {
     }
 
     func ocrWindow(target: TargetQuery, languages: [String], keepImage: Bool, minConfidence: Double) throws -> (CanonicalTarget, OcrResult) {
+        try ocrWindow(target: target, languages: languages, keepImage: keepImage, minConfidence: minConfidence, query: nil, offset: 0, maxBlocks: 80, maxChars: 6800)
+    }
+
+    func ocrWindow(target: TargetQuery, languages: [String], keepImage: Bool, minConfidence: Double, query: String?, offset: Int, maxBlocks: Int, maxChars: Int) throws -> (CanonicalTarget, OcrResult) {
         guard perms.screenRecording else {
             throw DriverError(.permission, "Screen Recording permission not granted.", hint: "Run: agent-driver grant --with-vision --wait-sec 120")
         }
+        lastOcrQuery = query
+        lastOcrOffset = offset
+        lastOcrMaxBlocks = maxBlocks
+        lastOcrMaxChars = maxChars
         let block = OcrBlock(ref: "@o1", text: "Submit", confidence: 0.99, windowRect: RectDTO(x: 100, y: 200, w: 80, h: 30), screenCenterX: 140, screenCenterY: 215)
-        return (canonicalTarget, OcrResult(blocks: [block], compactText: "# win:1001 ocr_blocks:1\n@o1 \"Submit\" [100,200,80,30] click=(140,215)", imageWidth: 800, imageHeight: 600, capturePath: keepImage ? "/tmp/mock.png" : nil))
+        return (canonicalTarget, OcrResult(blocks: [block], totalCount: 1, truncated: false, compactText: "# win:1001 ocr_blocks:1\n@o1 \"Submit\" [100,200,80,30] click=(140,215)", imageWidth: 800, imageHeight: 600, capturePath: keepImage ? "/tmp/mock.png" : nil))
     }
 }

@@ -39,11 +39,14 @@ public struct SnapshotOutput {
 
 final class WindowRevisionState {
     var currentRev: Int = 0
+    var activeScope: String = "window"
     var nextId: Int = 1
     var entriesByRef: [String: RefEntry] = [:]
     var refByIdentityKey: [String: String] = [:]
     var lastFullOrder: [String] = []
     var lastRenderedByRef: [String: String] = [:]
+    var lastStatusOrder: [String] = []
+    var lastStatusByKey: [String: String] = [:]
 }
 
 public final class SnapshotEngine {
@@ -61,10 +64,13 @@ public final class SnapshotEngine {
         defer { lock.unlock() }
         if let st = windows[windowKey(pid: pid, windowId: windowId)] {
             st.currentRev += 1
+            st.activeScope = "window"
             st.entriesByRef.removeAll()
             st.refByIdentityKey.removeAll()
             st.lastFullOrder.removeAll()
             st.lastRenderedByRef.removeAll()
+            st.lastStatusOrder.removeAll()
+            st.lastStatusByKey.removeAll()
         }
     }
 
@@ -93,6 +99,12 @@ public final class SnapshotEngine {
         lock.lock()
         defer { lock.unlock() }
         return windows[windowKey(pid: pid, windowId: windowId)]?.currentRev ?? 0
+    }
+
+    public func currentScope(pid: Int32, windowId: Int) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return windows[windowKey(pid: pid, windowId: windowId)]?.activeScope ?? "window"
     }
 
     public func resolveRef(pid: Int32, windowId: Int, expectedRev: Int, ref: String) throws -> RefEntry {
@@ -144,6 +156,7 @@ public final class SnapshotEngine {
         wantDiff: Bool,
         baseRev: Int?,
         scoped: Bool,
+        scope: String = "window",
         query: String?,
         maxNodes: Int,
         maxChars: Int,
@@ -162,12 +175,16 @@ public final class SnapshotEngine {
         }()
 
         let prevRev = st.currentRev
+        let prevScope = st.activeScope
         let prevRendered = st.lastRenderedByRef
         let prevOrder = st.lastFullOrder
+        let prevStatusOrder = st.lastStatusOrder
+        let prevStatusByKey = st.lastStatusByKey
 
         let qLower = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hasQuery = !(qLower ?? "").isEmpty
-        let preserveExistingRefs = scoped || hasQuery
+        let isPartialScope = scoped && scope != "web"
+        let preserveExistingRefs = isPartialScope || (scope != "window") || hasQuery
 
         let nextRev = prevRev + 1
         var newEntries: [String: RefEntry] = preserveExistingRefs ? st.entriesByRef : [:]
@@ -176,6 +193,9 @@ public final class SnapshotEngine {
         var usedRefsThisPass: Set<String> = []
         var emittedOrder: [String] = []
         var emittedRendered: [String: String] = [:]
+        var emittedStatusOrder: [String] = []
+        var emittedStatusByKey: [String: String] = [:]
+        var seenStatusCounts: [String: Int] = [:]
         var lines: [String] = []
         var emittedCount = 0
         var charCount = 0
@@ -294,6 +314,13 @@ public final class SnapshotEngine {
                     emittedOrder.append(cand.ref)
                     emittedRendered[cand.ref] = rendered
                     emittedCount += 1
+                } else if node.isLiveStatus && !rendered.isEmpty {
+                    let baseStatusKey = "\(node.stableKey)|\(node.shortRole)|\(node.label)"
+                    let occ = seenStatusCounts[baseStatusKey, default: 0]
+                    seenStatusCounts[baseStatusKey, default: 0] = occ + 1
+                    let statusKey = (occ == 0) ? baseStatusKey : "\(baseStatusKey)#\(occ)"
+                    emittedStatusOrder.append(statusKey)
+                    emittedStatusByKey[statusKey] = rendered
                 }
                 lines.append(fullLine)
                 charCount += fullLine.count + 1
@@ -321,15 +348,18 @@ public final class SnapshotEngine {
         st.currentRev = nextRev
         st.entriesByRef = newEntries
         st.refByIdentityKey = newIdentityMap
-        if !scoped && !hasQuery {
+        if !isPartialScope && !hasQuery {
+            st.activeScope = scope
             st.lastFullOrder = emittedOrder
             st.lastRenderedByRef = emittedRendered
+            st.lastStatusOrder = emittedStatusOrder
+            st.lastStatusByKey = emittedStatusByKey
         } else {
             for (r, txt) in emittedRendered { st.lastRenderedByRef[r] = txt }
         }
 
         let effectiveBase = baseRev ?? (wantDiff && prevRev > 0 ? prevRev : nil)
-        if wantDiff, let bRev = effectiveBase, bRev == prevRev, !prevOrder.isEmpty, !scoped, !hasQuery {
+        if wantDiff, let bRev = effectiveBase, bRev == prevRev, prevScope == scope, !prevOrder.isEmpty, !isPartialScope, !hasQuery {
             var diffLines: [String] = []
             let currSet = Set(emittedOrder)
             let prevSet = Set(prevOrder)
@@ -346,7 +376,21 @@ public final class SnapshotEngine {
                 }
             }
 
-            let fullLineCount = max(1, emittedOrder.count)
+            let currStatusSet = Set(emittedStatusOrder)
+            let prevStatusSet = Set(prevStatusOrder)
+            for k in prevStatusOrder where !currStatusSet.contains(k) {
+                if let oldLine = prevStatusByKey[k] { diffLines.append("- \(oldLine)") }
+            }
+            for k in emittedStatusOrder {
+                guard let newLine = emittedStatusByKey[k] else { continue }
+                if !prevStatusSet.contains(k) {
+                    diffLines.append("+ \(newLine)")
+                } else if prevStatusByKey[k] != newLine {
+                    diffLines.append("~ \(newLine)")
+                }
+            }
+
+            let fullLineCount = max(1, emittedOrder.count + emittedStatusOrder.count)
             if Double(diffLines.count) <= Double(fullLineCount) * 0.60 {
                 let diffHeader = "# win:\(wid) rev:\(nextRev) base:\(bRev) changed:\(diffLines.count)"
                 var outLines = [diffHeader]

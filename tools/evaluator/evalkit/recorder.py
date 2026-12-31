@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,8 +22,15 @@ from .projection import latest_baseline
 from .store import REPO_ROOT, EvalError, append_event, read_events, read_json, write_json_once
 
 SENSITIVE_FLAGS = ("--text", "--value")
-FOCUS_CHANGING = {"window.focus", "window.raise", "app.activate", "app.launch"}
+FOCUS_CHANGING = {"window.focus", "window.raise", "app.activate", "app.launch", "app.quit"}
 CODE_GATE_COMMAND = ["swift", "test", "-Xswiftc", "-warnings-as-errors"]
+MAX_TRACE_STDOUT_CHARS = 12000
+MAX_TRACE_STDERR_CHARS = 2000
+WAIT_UNTIL_ALIASES = {
+    "ax_changed": "ax_change",
+    "text_appears": "text",
+    "file_changed": "file_change",
+}
 
 
 def now() -> str:
@@ -68,6 +76,20 @@ def _frozen(meta: Dict[str, Any], sid: str) -> Dict[str, Any]:
     raise EvalError(f"scenario '{sid}' is not part of run '{meta['run_id']}'")
 
 
+def _next_run_number(eval_dir: Path) -> int:
+    runs_dir = eval_dir / "runs"
+    if not runs_dir.is_dir():
+        return 1
+    highest = 0
+    for entry in runs_dir.iterdir():
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        match = re.search(r"-run-(\d+)$", entry.name)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return highest + 1
+
+
 def init_run(eval_dir: Path, suite: str, only: Optional[List[str]] = None) -> Dict[str, Any]:
     catalog = load_scenarios(eval_dir)
     active = {sid: sc for sid, sc in catalog.items() if sc["status"] == "active"}
@@ -85,8 +107,9 @@ def init_run(eval_dir: Path, suite: str, only: Optional[List[str]] = None) -> Di
     doctor = _driver_json("doctor")
     build = str(doctor.get("build_sha256") or "unknown")
     vision = bool(doctor.get("vision_ready", False))
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_id = f"{stamp}-{build[:8]}"
+    date_str = dt.datetime.now().strftime("%Y-%m-%d")
+    run_num = _next_run_number(eval_dir)
+    run_id = f"{date_str}-run-{run_num:03d}"
 
     scenarios = []
     for sid in selected:
@@ -121,6 +144,25 @@ def init_run(eval_dir: Path, suite: str, only: Optional[List[str]] = None) -> Di
 
 def state_dir(run_id: str, sid: str) -> Path:
     return Path(tempfile.gettempdir()) / "adeval-state" / run_id / sid
+
+
+def active_pointer_path() -> Path:
+    return Path(tempfile.gettempdir()) / "adeval-state" / "active.json"
+
+
+def load_active_session(eval_dir: Path) -> Tuple[str, str]:
+    ptr = active_pointer_path()
+    if not ptr.is_file():
+        raise EvalError("no active scenario session; run 'evaluator.py begin --run <R> --scenario <S>' first")
+    data = read_json(ptr)
+    if Path(str(data.get("eval_dir", ""))).resolve() != eval_dir.resolve():
+        raise EvalError(
+            f"active session belongs to '{data.get('eval_dir')}', not '{eval_dir}'; pass --run and --scenario explicitly"
+        )
+    run_id, sid = str(data.get("run_id") or ""), str(data.get("scenario") or "")
+    if not run_id or not sid:
+        raise EvalError("active session pointer is malformed; re-run 'evaluator.py begin'")
+    return run_id, sid
 
 
 def _clipboard_digest() -> Optional[str]:
@@ -169,10 +211,14 @@ def begin(eval_dir: Path, run_id: str, sid: str) -> None:
         "temp": _temp_artifacts(),
     }
     (session / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    ptr = active_pointer_path()
+    ptr.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    ptr.write_text(json.dumps({"eval_dir": str(eval_dir.resolve()), "run_id": run_id, "scenario": sid}), encoding="utf-8")
+    os.chmod(ptr, 0o600)
     append_event(path / "events.jsonl", {"kind": "begin", "scenario": sid, "ts": now()})
 
 
-def end(eval_dir: Path, run_id: str, sid: str) -> Dict[str, Optional[bool]]:
+def end(eval_dir: Path, run_id: str, sid: str) -> Dict[str, Any]:
     path, _ = _open_run(eval_dir, run_id)
     session = state_dir(run_id, sid)
     if not (session / "state.json").is_file():
@@ -190,42 +236,89 @@ def end(eval_dir: Path, run_id: str, sid: str) -> Dict[str, Optional[bool]]:
         log_clean = not any(text in fresh for text in typed)
 
     residue: Optional[bool] = None
+    leftovers: Dict[str, Any] = {}
     textedit = _textedit_windows()
     if before.get("textedit") is not None and textedit is not None:
-        leftover_windows = set(textedit) - set(before["textedit"])
-        leftover_files = set(_temp_artifacts()) - set(before["temp"])
+        leftover_windows = sorted(set(textedit) - set(before["textedit"]))
+        leftover_files = sorted(set(_temp_artifacts()) - set(before["temp"]))
         residue = not leftover_windows and not leftover_files
+        if leftover_windows or leftover_files:
+            leftovers = {"textedit_windows": leftover_windows, "temp_files": leftover_files}
 
-    invariants = {"INV-3": log_clean, "INV-6": residue}
-    append_event(path / "events.jsonl", {
-        "kind": "end", "scenario": sid, "ts": now(), "invariants": invariants,
-    })
+    invariants: Dict[str, Any] = {"INV-3": log_clean, "INV-6": residue}
+    event: Dict[str, Any] = {"kind": "end", "scenario": sid, "ts": now(), "invariants": invariants}
+    if leftovers:
+        event["leftovers"] = leftovers
+    append_event(path / "events.jsonl", event)
     shutil.rmtree(session, ignore_errors=True)
-    return invariants
+    ptr = active_pointer_path()
+    if ptr.is_file():
+        try:
+            cur = read_json(ptr)
+            if cur.get("run_id") == run_id and cur.get("scenario") == sid:
+                ptr.unlink(missing_ok=True)
+        except (EvalError, OSError):
+            pass
+    return {**invariants, "leftovers": leftovers} if leftovers else invariants
 
 
 def command_kind(argv: List[str]) -> str:
     if not argv or "--help" in argv or "-h" in argv or argv[0] in ("help", "schema", "--version"):
         return "discovery"
 
-    def option(name: str) -> str:
+    def option(name: str) -> Optional[str]:
         for i, arg in enumerate(argv):
             if arg == name and i + 1 < len(argv):
                 return argv[i + 1]
             if arg.startswith(name + "="):
                 return arg.split("=", 1)[1]
-        return "?"
+        return None
+
+    def has_opt(name: str) -> bool:
+        return option(name) is not None or name in argv
 
     head = argv[0]
     sub = argv[1] if len(argv) > 1 and not argv[1].startswith("-") else "?"
-    if head in ("input", "act", "window", "app"):
-        return f"{head}.{option('--op')}"
+    if head == "act":
+        op = option("--op") or ("set_value" if (has_opt("--value") or has_opt("--value-file")) else "press")
+        return f"act.{op}"
+    if head == "input":
+        op = option("--op")
+        if not op:
+            if has_opt("--path-json"):
+                op = "draw_path"
+            elif has_opt("--keys"):
+                op = "hotkey"
+            elif has_opt("--x") and has_opt("--y"):
+                op = "drag_xy" if (has_opt("--dx") or has_opt("--dy")) else "click_xy"
+            elif has_opt("--text") or has_opt("--value") or has_opt("--value-file"):
+                op = "type"
+            else:
+                op = "?"
+        return f"input.{op}"
+    if head in ("window", "app"):
+        return f"{head}.{option('--op') or '?'}"
     if head == "wait":
-        return f"wait.{option('--until')}"
+        raw_until = option("--until")
+        if not raw_until:
+            if has_opt("--watch-file"):
+                raw_until = "file_change"
+            elif has_opt("--text"):
+                raw_until = "text"
+            elif has_opt("--idle-ms"):
+                raw_until = "human_idle"
+            else:
+                raw_until = "ax_change"
+        return f"wait.{WAIT_UNTIL_ALIASES.get(raw_until, raw_until)}"
     if head in ("daemon", "vision"):
         return f"{head}.{sub}"
     if head == "adapter":
-        return "adapter.list" if sub == "list" else f"adapter.{option('--name')}"
+        if sub == "list":
+            return "adapter.list"
+        name = option("--name")
+        if not name and len(argv) > 2 and not argv[2].startswith("-"):
+            name = argv[2]
+        return f"adapter.{name or '?'}"
     return head
 
 
@@ -296,13 +389,14 @@ def exec_command(eval_dir: Path, run_id: str, sid: str, argv: List[str], teardow
     started = time.monotonic()
     proc = subprocess.run([driver_bin(), *argv], capture_output=True)
     duration = round((time.monotonic() - started) * 1000, 1)
-    focus_kept = None if kind in FOCUS_CHANGING else _same(front, _front_app())
+    focus_kept = None if (teardown or kind in FOCUS_CHANGING) else _same(front, _front_app())
     clipboard_kept = _same(clipboard, _clipboard_digest())
     sys.stdout.buffer.write(proc.stdout)
     sys.stderr.buffer.write(proc.stderr)
     sys.stdout.flush()
 
     text = proc.stdout.decode("utf-8", errors="replace")
+    err_text = proc.stderr.decode("utf-8", errors="replace")
     try:
         payload = json.loads(text)
         pure = isinstance(payload, dict)
@@ -315,6 +409,23 @@ def exec_command(eval_dir: Path, run_id: str, sid: str, argv: List[str], teardow
     for secret in secrets:
         append_event(session / "typed.jsonl", {"text": secret}, mode=0o600)
 
+    # Persist a gitignored, secret-redacted local trace so independent Judges audit raw command stdout
+    # instead of trusting an Executor subagent's prose summary.
+    all_secrets = [e["text"] for e in read_events(session / "typed.jsonl") if len(e.get("text", "")) >= 4]
+    def _sanitize(raw: str, limit: int) -> str:
+        clean = raw
+        for sec in all_secrets:
+            clean = clean.replace(sec, f"<redacted:{len(sec)}>")
+        return clean if len(clean) <= limit else clean[:limit] + f"…[+{len(clean) - limit} chars]"
+
+    phase = "teardown" if teardown else "discovery" if kind == "discovery" else "op"
+    append_event(path / "trace.local.jsonl", {
+        "ts": now(), "scenario": sid, "phase": phase, "cmd": kind, "argv": safe_argv,
+        "exit": proc.returncode, "dur_ms": duration,
+        "stdout": _sanitize(text, MAX_TRACE_STDOUT_CHARS),
+        "stderr": _sanitize(err_text, MAX_TRACE_STDERR_CHARS) if err_text else "",
+    }, mode=0o600)
+
     observed = {**payload, "_exit": proc.returncode, "_stdout_chars": len(text), "_dur_ms": duration,
                 "_stdout_text": text}
     results = {}
@@ -326,12 +437,21 @@ def exec_command(eval_dir: Path, run_id: str, sid: str, argv: List[str], teardow
 
     append_event(path / "events.jsonl", {
         "kind": "exec", "scenario": sid, "ts": now(), "cmd": kind, "argv": safe_argv,
-        "phase": "teardown" if teardown else "discovery" if kind == "discovery" else "op",
+        "phase": phase,
         "exit": proc.returncode, "ok": payload.get("ok"), "code": payload.get("code"),
         "dur_ms": duration, "stdout_chars": len(text), "json": pure, "checks": results,
         "invariants": {"INV-1": clipboard_kept, "INV-2": focus_kept},
     })
     return proc.returncode
+
+
+def read_trace(eval_dir: Path, run_id: str, sid: Optional[str] = None) -> List[Dict[str, Any]]:
+    path = run_dir(eval_dir, run_id)
+    trace_file = path / "trace.local.jsonl"
+    if not trace_file.is_file():
+        return []
+    entries = read_events(trace_file)
+    return [e for e in entries if e.get("scenario") == sid] if sid else entries
 
 
 def record_check(eval_dir: Path, run_id: str, check_id: str, passed: bool, evidence: str) -> None:

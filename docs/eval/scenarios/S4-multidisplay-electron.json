@@ -17,12 +17,12 @@
   "zero_pollution_rules": [
     "Strictly READ-ONLY! Do NOT switch focus or mutate any application or window."
   ],
-  "goal_prompt": "不要切换焦点或修改任何内容，使用单次高阶探测获取当前多屏工作区概览，并探测一个运行中的 Electron 应用（如 Slack 或 VS Code）的窗口遮挡状态、AX 可访问节点数与推荐控制层级，再抓取其一屏语义快照。",
+  "goal_prompt": "Without switching focus or mutating any state, obtain a multi-display workspace overview via a single high-level probe, probe a running Electron app (such as Slack or VS Code) for window occlusion, accessible AX node count, and recommended control tier, and capture one semantic snapshot of it.",
   "checks": [
-    { "id": "S4.workspace", "desc": "workspace.summary 成功返回多屏概览", "match": { "cmd": "adapter.workspace.summary" }, "expect": { "_exit": 0 } },
-    { "id": "S4.ide-probe", "desc": "ide.probe 返回推荐层级与节点数", "match": { "cmd": "adapter.ide.probe" }, "expect": { "recommended_tier": { "$exists": true }, "sampled_ax_nodes": { "$exists": true } } },
-    { "id": "S4.snapshot-budget", "desc": "单次快照 stdout <= 8200 字符", "match": { "cmd": "snapshot" }, "expect": { "_exit": 0, "_stdout_chars": { "$lte": 8200 } }, "capabilities": ["CAP-SNAP-BUDGET"] },
-    { "id": "S4.occlusion", "desc": "最前台普通窗口 occlusion_ratio 为 0", "manual": true, "capabilities": ["CAP-OCCLUSION-LAYER"] }
+    { "id": "S4.workspace", "desc": "workspace.summary returns multi-display overview", "match": { "cmd": "adapter.workspace.summary" }, "expect": { "_exit": 0 } },
+    { "id": "S4.ide-probe", "desc": "ide.probe returns recommended_tier and sampled_ax_nodes", "match": { "cmd": "adapter.ide.probe" }, "expect": { "recommended_tier": { "$exists": true }, "sampled_ax_nodes": { "$exists": true } } },
+    { "id": "S4.snapshot-budget", "desc": "Single snapshot stdout <= 8200 chars", "match": { "cmd": "snapshot" }, "expect": { "_exit": 0, "_stdout_chars": { "$lte": 8200 } }, "capabilities": ["CAP-SNAP-BUDGET"] },
+    { "id": "S4.occlusion", "desc": "Frontmost normal-layer window has occlusion_ratio == 0", "manual": true, "capabilities": ["CAP-OCCLUSION-LAYER"] }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },

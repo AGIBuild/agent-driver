@@ -76,6 +76,17 @@ public protocol SemanticTreePort: AnyObject {
         cancelFlag: () -> Bool
     ) throws -> WaitResult
 
+    func waitForEvent(
+        target: CanonicalTarget,
+        until: String,
+        timeoutMs: Int,
+        stallMs: Int,
+        watchFile: String?,
+        textNeedle: String?,
+        keepA11y: Bool,
+        cancelFlag: () -> Bool
+    ) throws -> WaitResult
+
     func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession?
     func waitPostActionSettle(target: CanonicalTarget, settleMs: Int)
     func restoreSelfEnabledA11y(reason: String)
@@ -85,6 +96,27 @@ public protocol SemanticTreePort: AnyObject {
 
 public extension SemanticTreePort {
     func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession? { nil }
+
+    func waitForEvent(
+        target: CanonicalTarget,
+        until: String,
+        timeoutMs: Int,
+        stallMs: Int,
+        watchFile: String?,
+        textNeedle: String?,
+        keepA11y: Bool,
+        cancelFlag: () -> Bool
+    ) throws -> WaitResult {
+        try waitForEvent(
+            target: target,
+            until: until,
+            timeoutMs: timeoutMs,
+            stallMs: stallMs,
+            watchFile: watchFile,
+            textNeedle: textNeedle,
+            cancelFlag: cancelFlag
+        )
+    }
 }
 
 public protocol InputInjectorPort: AnyObject {
@@ -162,6 +194,32 @@ public protocol VisionPort: AnyObject {
         keepImage: Bool,
         minConfidence: Double
     ) throws -> (CanonicalTarget, OcrResult)
+
+    func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int
+    ) throws -> (CanonicalTarget, OcrResult)
+}
+
+public extension VisionPort {
+    func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int
+    ) throws -> (CanonicalTarget, OcrResult) {
+        try ocrWindow(target: target, languages: languages, keepImage: keepImage, minConfidence: minConfidence)
+    }
 }
 
 /// Unified OS Driver facade combining all Core + Phase 2 + Phase 3 Ports.

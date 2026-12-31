@@ -136,15 +136,37 @@ public final class DarwinAXHelpers {
         }
     }
 
-    /// Live frontmost application PID via System-Wide AX (never stale in a headless daemon without a main RunLoop).
+    /// Live frontmost application PID that never goes stale in a headless daemon without an AppKit RunLoop:
+    /// 1) System-Wide AX `kAXFocusedApplicationAttribute` (fast path ~0.5ms),
+    /// 2) Live `CGWindowList` normal-layer owner check via per-app `kAXFrontmostAttribute` (handles multi-instance
+    ///    `open -na` apps where system-wide `AXFocusedApplication` returns `-25204` while `NSWorkspace` is stale),
+    /// 3) Direct `NSRunningApplication(processIdentifier:).isActive` probe as final live fallback.
     public func frontmostPid() -> Int32? {
         let sys = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sys, 0.5)
+        AXUIElementSetMessagingTimeout(sys, 0.25)
         if let focusedEl = elementAttr(sys, kAXFocusedApplicationAttribute) {
             var pid: pid_t = 0
             if AXUIElementGetPid(focusedEl, &pid) == .success, pid > 0 {
                 return pid
             }
+        }
+        var checkedPids = Set<Int32>()
+        for w in cgWindowList() {
+            let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+            if layer != 0 { continue }
+            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            if alpha <= 0.01 { continue }
+            let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            guard pid > 0, checkedPids.insert(pid).inserted else { continue }
+            let appEl = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appEl, 0.15)
+            if boolAttr(appEl, kAXFrontmostAttribute) == true {
+                return pid
+            }
+            if NSRunningApplication(processIdentifier: pid)?.isActive == true {
+                return pid
+            }
+            if checkedPids.count >= 12 { break }
         }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
@@ -208,14 +230,216 @@ public final class DarwinAXHelpers {
     }
 
     public func hasAttachedSheetOrDialog(_ axWin: AXUIElement) -> Bool {
-        if let sheets = copyAttr(axWin, "AXSheets") as? [AXUIElement], !sheets.isEmpty {
-            return true
+        !attachedSheetElements(of: axWin).isEmpty
+    }
+
+    public func attachedSheetElements(of axWin: AXUIElement) -> [AXUIElement] {
+        var found: [AXUIElement] = []
+        if let sheets = copyAttr(axWin, "AXSheets") as? [AXUIElement] {
+            found.append(contentsOf: sheets)
         }
         for child in children(of: axWin) {
             let role = stringAttr(child, kAXRoleAttribute) ?? ""
             if role == "AXSheet" || role == "AXDialog" {
+                found.append(child)
+            }
+        }
+        return found
+    }
+
+    public func attachedSheetWindowIds(for axWin: AXUIElement) -> Set<Int> {
+        var ids = Set<Int>()
+        for el in attachedSheetElements(of: axWin) {
+            if let wid = axWindowId(of: el), wid > 0 {
+                ids.insert(wid)
+            }
+        }
+        return ids
+    }
+
+    public func urlString(of el: AXUIElement) -> String? {
+        guard let v = copyAttr(el, "AXURL") else { return nil }
+        if let url = v as? URL { return url.absoluteString }
+        if let nsurl = v as? NSURL { return nsurl.absoluteString }
+        if let s = v as? String, !s.isEmpty { return s }
+        return nil
+    }
+
+    /// Locates the primary visible top-level `AXWebArea` inside a browser/Electron window,
+    /// avoiding hidden background New Tab ghost web areas by scoring frame area, title match, and URL.
+    public func findActiveWebArea(in rootEl: AXUIElement, maxVisit: Int = 300) -> AXUIElement? {
+        let winTitle = Self.cleanLabel(stringAttr(rootEl, kAXTitleAttribute)).lowercased()
+        var candidates: [(el: AXUIElement, score: Double)] = []
+        var visited = 0
+        var queue: [AXUIElement] = [rootEl]
+        var head = 0
+
+        while head < queue.count && visited < maxVisit {
+            let el = queue[head]
+            head += 1
+            visited += 1
+
+            let role = stringAttr(el, kAXRoleAttribute) ?? ""
+            if role == "AXWebArea" {
+                var score = 0.0
+                if let rect = frame(of: el), rect.w > 20, rect.h > 20 {
+                    score += Double(rect.w * rect.h) / 10_000.0
+                }
+                let title = Self.cleanLabel(stringAttr(el, kAXTitleAttribute))
+                if !title.isEmpty {
+                    score += 50.0
+                    if !winTitle.isEmpty && winTitle.contains(title.lowercased()) {
+                        score += 200.0
+                    }
+                }
+                if let url = urlString(of: el), !url.isEmpty {
+                    score += 30.0
+                    let lowerUrl = url.lowercased()
+                    if lowerUrl.hasPrefix("chrome://newtab") || lowerUrl.hasPrefix("chrome-untrusted://") || lowerUrl == "about:blank" {
+                        score -= 80.0
+                    }
+                }
+                if boolAttr(el, kAXFocusedAttribute) == true {
+                    score += 10.0
+                }
+                candidates.append((el, score))
+                // Do not descend into top-level AXWebArea (avoid picking nested iframe AXWebAreas).
+                continue
+            }
+            for child in children(of: el) {
+                if queue.count < maxVisit {
+                    queue.append(child)
+                }
+            }
+        }
+        return candidates.max(by: { $0.score < $1.score })?.el
+    }
+
+    /// Collects top-level browser tab titles/selected states from `AXTabGroup` containers outside `AXWebArea`.
+    public func collectBrowserTabs(in rootEl: AXUIElement, maxVisit: Int = 180) -> [[String: Any]] {
+        var tabs: [[String: Any]] = []
+        var visited = 0
+        var queue: [AXUIElement] = [rootEl]
+        var head = 0
+
+        while head < queue.count && visited < maxVisit && tabs.count < 32 {
+            let el = queue[head]
+            head += 1
+            visited += 1
+
+            let role = stringAttr(el, kAXRoleAttribute) ?? ""
+            if role == "AXWebArea" { continue }
+            if role == "AXTabGroup" {
+                for child in children(of: el) {
+                    let cr = stringAttr(child, kAXRoleAttribute) ?? ""
+                    guard cr == "AXRadioButton" || cr == "AXTab" else { continue }
+                    let title = Self.cleanLabel(stringAttr(child, kAXTitleAttribute) ?? stringAttr(child, kAXDescriptionAttribute))
+                    if title.isEmpty { continue }
+                    let sel = (boolAttr(child, kAXSelectedAttribute) == true)
+                        || ((copyAttr(child, kAXValueAttribute) as? NSNumber)?.intValue == 1)
+                    tabs.append(["title": title, "selected": sel])
+                    if tabs.count >= 32 { break }
+                }
+                continue
+            }
+            for child in children(of: el) {
+                if queue.count < maxVisit { queue.append(child) }
+            }
+        }
+        return tabs
+    }
+
+    /// Lightweight, pagination-free, early-exit Accessibility text search used by `wait --until text`.
+    /// Deliberately skips `AXSecureTextField` values so wait queries can never oracle password fields,
+    /// and never truncates list/scroll/table containers at snapshot page limits.
+    public func containsText(
+        in rootEl: AXUIElement,
+        needle: String,
+        visitBudget: Int = 12000,
+        maxDepth: Int = 64
+    ) -> Bool {
+        let lowerNeedle = needle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lowerNeedle.isEmpty else { return false }
+
+        var visited = 0
+        var stack: [(el: AXUIElement, depth: Int)] = [(rootEl, 0)]
+        stack.reserveCapacity(128)
+
+        while let (el, depth) = stack.popLast(), visited < visitBudget {
+            if depth > maxDepth { continue }
+            visited += 1
+
+            let axRole = stringAttr(el, kAXRoleAttribute) ?? ""
+            if axRole == "AXRulerMarker" { continue }
+            let subrole = stringAttr(el, kAXSubroleAttribute) ?? ""
+            let isSecure = (subrole == "AXSecureTextField" || axRole == "AXSecureTextField")
+
+            if let title = stringAttr(el, kAXTitleAttribute), title.lowercased().contains(lowerNeedle) {
                 return true
             }
+            if let desc = stringAttr(el, kAXDescriptionAttribute), desc.lowercased().contains(lowerNeedle) {
+                return true
+            }
+            if !isSecure, let val = stringAttr(el, kAXValueAttribute), val.lowercased().contains(lowerNeedle) {
+                return true
+            }
+
+            if depth == maxDepth { continue }
+            var rawChildren = children(of: el)
+            if axRole == "AXTable" {
+                let hasRows = rawChildren.contains { (stringAttr($0, kAXRoleAttribute) ?? "") == "AXRow" }
+                if hasRows {
+                    rawChildren = rawChildren.filter { child in
+                        let cr = stringAttr(child, kAXRoleAttribute) ?? ""
+                        let csr = stringAttr(child, kAXSubroleAttribute) ?? ""
+                        return !Self.shouldPruneTableChild(role: cr, subrole: csr)
+                    }
+                }
+            }
+            for child in rawChildren.reversed() {
+                stack.append((child, depth + 1))
+            }
+        }
+        return false
+    }
+
+    /// Finds the browser address bar URL text when `AXWebArea`'s `AXURL` is absent.
+    public func findAddressBarValue(in rootEl: AXUIElement, maxVisit: Int = 140) -> String? {
+        var visited = 0
+        var queue: [AXUIElement] = [rootEl]
+        var head = 0
+        while head < queue.count && visited < maxVisit {
+            let el = queue[head]
+            head += 1
+            visited += 1
+            let role = stringAttr(el, kAXRoleAttribute) ?? ""
+            if role == "AXWebArea" { continue }
+            if role == "AXTextField" {
+                let label = Self.cleanLabel(stringAttr(el, kAXDescriptionAttribute) ?? stringAttr(el, kAXTitleAttribute)).lowercased()
+                if label.contains("address") || label.contains("location") || label.contains("url") || label.contains("search bar") {
+                    if let v = stringAttr(el, kAXValueAttribute), !v.isEmpty {
+                        return v
+                    }
+                }
+            }
+            for child in children(of: el) {
+                if queue.count < maxVisit { queue.append(child) }
+            }
+        }
+        return nil
+    }
+
+    public static func shouldPruneTableChild(role: String, subrole: String) -> Bool {
+        role == "AXColumn" || role == "AXHeader" || role == "AXCell" || subrole == "AXTableHeader"
+    }
+
+    public static func isLiveStatusElement(subrole: String, ariaLive: String?) -> Bool {
+        if subrole == "AXApplicationStatus" || subrole == "AXApplicationAlert" {
+            return true
+        }
+        if let live = ariaLive?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !live.isEmpty && live != "off" {
+            return true
         }
         return false
     }
@@ -340,7 +564,13 @@ public final class DarwinAXHelpers {
 
     /// Strictly validates that `point` lies inside `targetWindowId`'s on-screen bounds and is not occluded
     /// by any normal-layer window above it (fail-closed for off-screen windows and out-of-bounds clicks).
-    public func checkPointForWindow(point: CGPoint, targetWindowId: Int, cgList: [[String: Any]]) -> PointTargetCheck {
+    /// Same-window attached modal sheets listed in `allowedSheetWindowIds` are permitted when they contain `point`.
+    public func checkPointForWindow(
+        point: CGPoint,
+        targetWindowId: Int,
+        cgList: [[String: Any]],
+        allowedSheetWindowIds: Set<Int> = []
+    ) -> PointTargetCheck {
         guard targetWindowId > 0 else { return .offScreen }
         var occluderAbove: String? = nil
         for w in cgList {
@@ -357,7 +587,12 @@ public final class DarwinAXHelpers {
             }
             if layer != 0 || alpha <= 0.01 { continue }
             if r.w <= 1 || r.h <= 1 { continue }
-            if occluderAbove == nil && CGRect(x: r.x, y: r.y, width: r.w, height: r.h).contains(point) {
+            let winRect = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
+            if allowedSheetWindowIds.contains(wid) && winRect.contains(point) {
+                if let occ = occluderAbove { return .occluded(by: occ) }
+                return .clear
+            }
+            if occluderAbove == nil && winRect.contains(point) {
                 occluderAbove = (w[kCGWindowOwnerName as String] as? String) ?? "unknown"
             }
         }
@@ -397,7 +632,7 @@ public final class DarwinAXHelpers {
         var visited = 0
         var truncatedByBudget = false
 
-        func build(_ el: AXUIElement, depth: Int, pathKey: String, isTopRoot: Bool) -> SemanticNode? {
+        func build(_ el: AXUIElement, depth: Int, pathKey: String, isTopRoot: Bool, inLiveRegion: Bool) -> SemanticNode? {
             if visited >= visitBudget || depth > maxDepth {
                 truncatedByBudget = true
                 return nil
@@ -413,7 +648,9 @@ public final class DarwinAXHelpers {
             let title = Self.cleanLabel(stringAttr(el, kAXTitleAttribute))
             let desc = Self.cleanLabel(stringAttr(el, kAXDescriptionAttribute))
             let placeholder = Self.cleanLabel(stringAttr(el, kAXPlaceholderValueAttribute))
-            let identifier = stringAttr(el, kAXIdentifierAttribute) ?? ""
+            let rawId = stringAttr(el, kAXIdentifierAttribute) ?? ""
+            let domId = rawId.isEmpty ? (stringAttr(el, "AXDOMIdentifier") ?? "") : ""
+            let identifier = !rawId.isEmpty ? rawId : domId
             let label = !title.isEmpty
                 ? title
                 : (!desc.isEmpty ? desc : (!placeholder.isEmpty ? placeholder : Self.subroleLabel(for: subrole)))
@@ -423,6 +660,10 @@ public final class DarwinAXHelpers {
             if !isSecure, let rawVal = stringAttr(el, kAXValueAttribute), !rawVal.isEmpty {
                 if shortRole != "txt" || rawVal != label { value = rawVal }
             }
+
+            let ariaLive = stringAttr(el, "AXARIALive")
+            let isLiveHere = inLiveRegion || Self.isLiveStatusElement(subrole: subrole, ariaLive: ariaLive)
+            let nodeIsLiveStatus = isLiveHere && shortRole == "txt" && (!label.isEmpty || !(value ?? "").isEmpty)
 
             var states: [String] = []
             if boolAttr(el, kAXFocusedAttribute) == true { states.append("focused") }
@@ -441,7 +682,27 @@ public final class DarwinAXHelpers {
             let isActionable = Self.actionableRoles.contains(shortRole) || (hasPressAction && (!isContainerNoise || !label.isEmpty))
 
             let bounds = includeBounds ? frame(of: el) : nil
-            let rawChildren = children(of: el)
+            var rawChildren = children(of: el)
+
+            // Prune redundant AXColumn and duplicate table-header copies inside AXTable when AXRow children exist.
+            if axRole == "AXTable" {
+                let hasRows = rawChildren.contains { (stringAttr($0, kAXRoleAttribute) ?? "") == "AXRow" }
+                if hasRows {
+                    rawChildren = rawChildren.filter { child in
+                        let cr = stringAttr(child, kAXRoleAttribute) ?? ""
+                        let csr = stringAttr(child, kAXSubroleAttribute) ?? ""
+                        if Self.shouldPruneTableChild(role: cr, subrole: csr) { return false }
+                        if cr == "AXGroup" {
+                            let grand = children(of: child)
+                            if !grand.isEmpty && grand.allSatisfy({ (stringAttr($0, kAXRoleAttribute) ?? "") == "AXCell" }) {
+                                return false
+                            }
+                        }
+                        return true
+                    }
+                }
+            }
+
             let totalChildCount = rawChildren.count
             var shownRange: (Int, Int)? = nil
             var childSlice = rawChildren
@@ -462,7 +723,7 @@ public final class DarwinAXHelpers {
                     truncatedByBudget = true
                     break
                 }
-                if let cn = build(childEl, depth: depth + 1, pathKey: "\(stableSegment)/\(idx)", isTopRoot: false) {
+                if let cn = build(childEl, depth: depth + 1, pathKey: "\(stableSegment)/\(idx)", isTopRoot: false, inLiveRegion: isLiveHere) {
                     builtChildren.append(cn)
                 }
             }
@@ -477,6 +738,7 @@ public final class DarwinAXHelpers {
                 states: states,
                 bounds: bounds,
                 isActionable: isActionable,
+                isLiveStatus: nodeIsLiveStatus,
                 isContainer: isPaginatedContainer,
                 totalChildCount: totalChildCount,
                 shownRange: shownRange,
@@ -485,7 +747,7 @@ public final class DarwinAXHelpers {
             )
         }
 
-        let root = build(rootEl, depth: 0, pathKey: "root", isTopRoot: true) ?? SemanticNode(
+        let root = build(rootEl, depth: 0, pathKey: "root", isTopRoot: true, inLiveRegion: false) ?? SemanticNode(
             stableKey: "root", rawRole: "AXWindow", shortRole: "win", label: target.windowTitle ?? "", isContainer: true, platformHandle: rootEl
         )
 

@@ -274,12 +274,13 @@ final class DarwinTests: XCTestCase {
         let appWin = DarwinAppWindowService(ax: ax, input: input)
         let vision = DarwinVisionService(appWindows: appWin)
 
-        // 1. Verify secure 0600 atomic PNG capture write
+        // 1. Verify secure 0600 atomic PNG capture write & kernel-verified fstat permissions
         let outPath = "/tmp/agent-driver-vision-test-\(UUID().uuidString).png"
         defer { try? FileManager.default.removeItem(atPath: outPath) }
         let outURL = try DarwinVisionService.validateOutputPath(outPath, format: "png", createCapturesDir: false)
-        let byteCount = try vision.writeImage(cgImage, to: outURL, format: "png")
+        let (byteCount, verifiedPerms) = try vision.writeImageVerified(cgImage, to: outURL, format: "png")
         XCTAssertGreaterThan(byteCount, 1000)
+        XCTAssertEqual(verifiedPerms, "0600")
         let fileAttrs = try FileManager.default.attributesOfItem(atPath: outURL.path)
         let posixPerms = (fileAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
         XCTAssertEqual(posixPerms & 0o777, 0o600, "Capture file must enforce strict 0600 permissions")
@@ -299,5 +300,156 @@ final class DarwinTests: XCTestCase {
         XCTAssertTrue((-1080..<(-280)).contains(blocks[0].screenCenterX))
         XCTAssertTrue((-908..<(-508)).contains(blocks[0].screenCenterY))
         XCTAssertGreaterThan(blocks[1].screenCenterX, blocks[0].screenCenterX)
+    }
+
+    func testAttachedSheetAllowedInOcclusionCheckWhileExternalOccluderBlocked() {
+        let ax = DarwinAXHelpers()
+        let externalApp: [String: Any] = [
+            kCGWindowNumber as String: 10,
+            kCGWindowLayer as String: 0,
+            kCGWindowAlpha as String: 1.0,
+            kCGWindowOwnerName as String: "Finder",
+            kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": 200, "Height": 200]
+        ]
+        let attachedSheet: [String: Any] = [
+            kCGWindowNumber as String: 530,
+            kCGWindowLayer as String: 0,
+            kCGWindowAlpha as String: 1.0,
+            kCGWindowOwnerName as String: "Google Chrome",
+            kCGWindowBounds as String: ["X": 300, "Y": 200, "Width": 600, "Height": 400]
+        ]
+        let chromeMain: [String: Any] = [
+            kCGWindowNumber as String: 496,
+            kCGWindowLayer as String: 0,
+            kCGWindowAlpha as String: 1.0,
+            kCGWindowOwnerName as String: "Google Chrome",
+            kCGWindowBounds as String: ["X": 100, "Y": 50, "Width": 1200, "Height": 800]
+        ]
+        let cgList = [externalApp, attachedSheet, chromeMain]
+
+        // Without allowedSheetWindowIds, clicking the sheet area targeting parent 496 is rejected as occluded
+        XCTAssertEqual(
+            ax.checkPointForWindow(point: CGPoint(x: 500, y: 400), targetWindowId: 496, cgList: cgList),
+            .occluded(by: "Google Chrome")
+        )
+        // With attached sheet 530 allowlisted, clicking inside the sheet succeeds
+        XCTAssertEqual(
+            ax.checkPointForWindow(point: CGPoint(x: 500, y: 400), targetWindowId: 496, cgList: cgList, allowedSheetWindowIds: [530]),
+            .clear
+        )
+        // External occluder above the parent/sheet is still strictly blocked
+        XCTAssertEqual(
+            ax.checkPointForWindow(point: CGPoint(x: 150, y: 150), targetWindowId: 496, cgList: cgList, allowedSheetWindowIds: [530]),
+            .occluded(by: "Finder")
+        )
+    }
+
+    func testWebTablePruningLiveStatusWaitStallAndWebProbeRegistration() {
+        XCTAssertTrue(DarwinAXHelpers.shouldPruneTableChild(role: "AXColumn", subrole: ""))
+        XCTAssertTrue(DarwinAXHelpers.shouldPruneTableChild(role: "AXHeader", subrole: ""))
+        XCTAssertTrue(DarwinAXHelpers.shouldPruneTableChild(role: "AXGroup", subrole: "AXTableHeader"))
+        XCTAssertFalse(DarwinAXHelpers.shouldPruneTableChild(role: "AXRow", subrole: ""))
+
+        XCTAssertTrue(DarwinAXHelpers.isLiveStatusElement(subrole: "AXApplicationStatus", ariaLive: nil))
+        XCTAssertTrue(DarwinAXHelpers.isLiveStatusElement(subrole: "AXApplicationAlert", ariaLive: nil))
+        XCTAssertTrue(DarwinAXHelpers.isLiveStatusElement(subrole: "", ariaLive: "polite"))
+        XCTAssertFalse(DarwinAXHelpers.isLiveStatusElement(subrole: "", ariaLive: "off"))
+        XCTAssertFalse(DarwinAXHelpers.isLiveStatusElement(subrole: "", ariaLive: nil))
+
+        // wait --until text must not falsely stall when zero AXObserver events have arrived (e.g. Chromium page load),
+        // but must still detect genuine stalls once an AX event stream goes silent.
+        XCTAssertFalse(DarwinEventWaiter.shouldCheckStall(until: "text", stallMs: 5000, eventsSeen: 0))
+        XCTAssertTrue(DarwinEventWaiter.shouldCheckStall(until: "text", stallMs: 5000, eventsSeen: 3))
+        XCTAssertTrue(DarwinEventWaiter.shouldCheckStall(until: "idle", stallMs: 5000, eventsSeen: 0))
+        XCTAssertFalse(DarwinEventWaiter.shouldCheckStall(until: "ax_change", stallMs: 5000, eventsSeen: 5))
+
+        // Live app discovery & web.probe allowlist registration
+        let sg = DarwinSessionGuard()
+        let ax = DarwinAXHelpers()
+        let input = DarwinInput(sessionGuard: sg, ax: ax)
+        let appWin = DarwinAppWindowService(ax: ax, input: input)
+        XCTAssertFalse(appWin.liveRunningApplications().isEmpty)
+        XCTAssertThrowsError(try appWin.resolveApp(TargetQuery(pid: 999_999))) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .targetNotFound)
+        }
+
+        let reg = DarwinAdapterRegistry(ax: ax, appWindows: appWin, sessionGuard: sg)
+        let names = reg.list().map { $0.name }
+        XCTAssertTrue(names.contains("web.probe"))
+        XCTAssertEqual(reg.isMutating("web.probe"), false)
+    }
+
+    func testStrokeCornerVertexTaggingAndOcrBudgetTruncation() {
+        // Sharp 90-degree turn flags interior corner vertex; smooth collinear/gentle path does not.
+        let lTurn = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100)]
+        XCTAssertEqual(DarwinInput.cornerVertexIndices(in: lTurn), [1])
+        let samples = DarwinInput.buildStrokeSamples(lTurn, explicitSteps: 4)
+        XCTAssertEqual(samples.count, 9)
+        XCTAssertTrue(samples[4].isCornerVertex, "Exact corner waypoint (100,0) must be tagged for coalescing dwell")
+        XCTAssertEqual(samples[4].point, CGPoint(x: 100, y: 0))
+        XCTAssertFalse(samples[2].isCornerVertex)
+        XCTAssertFalse(samples.last!.isCornerVertex)
+
+        // Smooth 36-point circle (10° per step < 15° threshold) produces zero corner stalls
+        let smoothCircle = (0..<36).map { i -> CGPoint in
+            let a = Double(i) * (2.0 * .pi / 36.0)
+            return CGPoint(x: 200 + cos(a) * 100, y: 200 + sin(a) * 100)
+        }
+        XCTAssertTrue(DarwinInput.cornerVertexIndices(in: smoothCircle).isEmpty)
+
+        // Dense 250-block OCR window (like Activity Monitor) must stay bounded within default 6800-char budget
+        let denseBlocks = (1...250).map { idx in
+            OcrBlock(
+                ref: "@o\(idx)",
+                text: "Process-\(idx) CPU 12.4% Memory 482.1 MB",
+                confidence: 0.98,
+                windowRect: RectDTO(x: 20, y: idx * 14, w: 320, h: 12),
+                screenCenterX: 180,
+                screenCenterY: idx * 14 + 6
+            )
+        }
+        let budgeted = DarwinVisionService.applyOcrBudget(
+            blocks: denseBlocks, windowId: 356, bundleId: "com.apple.ActivityMonitor",
+            query: nil, offset: 0, maxBlocks: 80, maxChars: 6800
+        )
+        XCTAssertEqual(budgeted.totalCount, 250)
+        XCTAssertTrue(budgeted.truncated)
+        XCTAssertLessThan(budgeted.blocks.count, 80)
+        XCTAssertTrue(budgeted.compactText.contains("# truncated: true"))
+        let resultJson = JsonCodec.serialize(OcrResult(
+            blocks: budgeted.blocks, totalCount: budgeted.totalCount, truncated: budgeted.truncated,
+            compactText: budgeted.compactText, imageWidth: 1440, imageHeight: 885
+        ).toDict())
+        XCTAssertLessThanOrEqual(resultJson.count, 7200, "Budgeted OCR JSON exploded to \(resultJson.count) chars")
+
+        // Query + offset filtering works cleanly
+        let queried = DarwinVisionService.applyOcrBudget(
+            blocks: denseBlocks, windowId: 356, bundleId: "com.apple.ActivityMonitor",
+            query: "Process-199", offset: 0, maxBlocks: 80, maxChars: 6800
+        )
+        XCTAssertEqual(queried.totalCount, 1)
+        XCTAssertFalse(queried.truncated)
+        XCTAssertEqual(queried.blocks.first?.ref, "@o199")
+    }
+
+    func testNormalizedLinesAndDefaultWindowSkipsAttachedSheet() {
+        XCTAssertEqual(DarwinInput.normalizedLines("你好 🌍\n第二行 🚀"), ["你好 🌍", "第二行 🚀"])
+        XCTAssertEqual(DarwinInput.normalizedLines("a\r\nb\rc"), ["a", "b", "c"])
+
+        let sheetWin = WindowInfo(
+            windowId: 1486, bundleId: "com.google.Chrome", appName: "Google Chrome", pid: 100,
+            title: "", state: "foreground_top", minimized: false, hidden: false, maximized: false,
+            occlusionRatio: 0, occludedBy: [], bounds: RectDTO(x: 200, y: 100, w: 600, h: 400), displayId: 1
+        )
+        let mainWin = WindowInfo(
+            windowId: 1466, bundleId: "com.google.Chrome", appName: "Google Chrome", pid: 100,
+            title: "SPA", state: "partially_occluded", minimized: false, hidden: false, maximized: false,
+            occlusionRatio: 0.4, occludedBy: ["Google Chrome"], bounds: RectDTO(x: 120, y: 60, w: 1280, h: 860), displayId: 1
+        )
+        // When an XPC NSOpenPanel sheet (1486) floats above the main AXWindow (1466), default selection picks 1466.
+        let picked = DarwinAppWindowService.selectDefaultWindow(from: [sheetWin, mainWin], axWindowIds: [1466])
+        XCTAssertEqual(picked?.windowId, 1466)
+        // If axWindowIds is empty (e.g. non-AX fallback), falls back cleanly to first window.
+        XCTAssertEqual(DarwinAppWindowService.selectDefaultWindow(from: [sheetWin, mainWin], axWindowIds: [])?.windowId, 1486)
     }
 }

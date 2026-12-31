@@ -660,4 +660,102 @@ final class CoreConformanceTests: XCTestCase {
         ], peerPid: 1)
         XCTAssertEqual((badResp["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
     }
+
+    func testSnapshotEngineLiveStatusDiffWithoutPerturbingRefs() {
+        let engine = SnapshotEngine()
+        let target = CanonicalTarget(bundleId: "com.google.Chrome", name: "Google Chrome", appPath: "", pid: 42, windowId: 7, windowTitle: "OpsFlow")
+        let rev1Root = SemanticNode(stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "OpsFlow", isContainer: true, children: [
+            SemanticNode(stableKey: "id:title", rawRole: "AXTextField", shortRole: "tf", label: "Title", value: "", isActionable: true),
+            SemanticNode(stableKey: "id:submit", rawRole: "AXButton", shortRole: "btn", label: "Submit", isActionable: true),
+            SemanticNode(stableKey: "id:cancel", rawRole: "AXButton", shortRole: "btn", label: "Cancel", isActionable: true),
+            SemanticNode(stableKey: "id:status-text", rawRole: "AXStaticText", shortRole: "txt", label: "", value: "Idle", isActionable: false, isLiveStatus: true)
+        ])
+        let out1 = engine.render(
+            capture: RawTreeCapture(target: target, windowState: "foreground_top", root: rev1Root, visitedNodes: 8, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertEqual(out1.emittedNodes, 3)
+
+        // Update live status text + add an alert banner while keeping DOM-id anchored sibling refs identical
+        let rev2Root = SemanticNode(stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "OpsFlow", isContainer: true, children: [
+            SemanticNode(stableKey: "id:alert", rawRole: "AXStaticText", shortRole: "txt", label: "", value: "Validation Error", isActionable: false, isLiveStatus: true),
+            SemanticNode(stableKey: "id:title", rawRole: "AXTextField", shortRole: "tf", label: "Title", value: "", isActionable: true),
+            SemanticNode(stableKey: "id:submit", rawRole: "AXButton", shortRole: "btn", label: "Submit", isActionable: true),
+            SemanticNode(stableKey: "id:cancel", rawRole: "AXButton", shortRole: "btn", label: "Cancel", isActionable: true),
+            SemanticNode(stableKey: "id:status-text", rawRole: "AXStaticText", shortRole: "txt", label: "", value: "Saved #1", isActionable: false, isLiveStatus: true)
+        ])
+        let out2 = engine.render(
+            capture: RawTreeCapture(target: target, windowState: "foreground_top", root: rev2Root, visitedNodes: 9, truncatedByBudget: false),
+            wantDiff: true, baseRev: 1, scoped: false, query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertEqual(out2.mode, "diff")
+        XCTAssertEqual(out2.emittedNodes, 3, "Live status nodes must not consume @eN refs")
+        XCTAssertTrue(out2.tree.contains("+ txt val=\"Validation Error\""), "Got: \(out2.tree)")
+        XCTAssertTrue(out2.tree.contains("~ txt val=\"Saved #1\""), "Got: \(out2.tree)")
+        XCTAssertFalse(out2.tree.contains("@e4"), "DOM-id anchored refs @e1..@e3 must remain stable")
+
+        // Verify --scope web supports incremental --diff cleanly across revisions
+        let webEngine = SnapshotEngine()
+        let w1 = webEngine.render(
+            capture: RawTreeCapture(target: target, windowState: "foreground_top", root: rev1Root, visitedNodes: 8, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, scope: "web", query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertEqual(w1.mode, "full")
+        XCTAssertEqual(webEngine.currentScope(pid: target.pid, windowId: 7), "web")
+        let w2 = webEngine.render(
+            capture: RawTreeCapture(target: target, windowState: "foreground_top", root: rev2Root, visitedNodes: 9, truncatedByBudget: false),
+            wantDiff: true, baseRev: 1, scoped: false, scope: "web", query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertEqual(w2.mode, "diff", "--scope web --diff must emit compact diff when activeScope == web")
+        XCTAssertTrue(w2.tree.contains("+ txt val=\"Validation Error\""))
+
+        // Verify schema advertises --scope web, ide.probe vs web.probe distinction, and stays under 7KB budget
+        let schemaJson = JsonCodec.serialize(CommandSpec.fullSchemaDict())
+        XCTAssertLessThan(schemaJson.count, 7000)
+        XCTAssertTrue(schemaJson.contains("web.probe"))
+        XCTAssertTrue(schemaJson.contains("ide.probe (IDE/Electron)"))
+    }
+
+    func testRouterWaitDefaultStallMsAndOcrBudgetForwarding() {
+        let driver = MockPlatformDriver()
+        driver.perms = PermissionStatus(accessibility: true, postEvent: true, screenRecording: true)
+        let router = makeRouter(driver)
+
+        // wait --until text must default stall_ms to 0 (disabled) so slow >5s responses never false-stall,
+        // while forwarding keep_a11y cleanly.
+        _ = router.handle(reqId: "wt1", method: "ui.wait", params: [
+            "target": ["app": "MockApp"], "until": "text", "text": "READY", "timeout_ms": 12000, "keep_a11y": true
+        ], peerPid: 1)
+        XCTAssertEqual(driver.lastWaitStallMs, 0)
+        XCTAssertEqual(driver.lastWaitKeepA11y, true)
+
+        // Explicit stall_ms on text wait is preserved intact.
+        _ = router.handle(reqId: "wt2", method: "ui.wait", params: [
+            "target": ["app": "MockApp"], "until": "text", "text": "READY", "timeout_ms": 12000, "stall_ms": 4000
+        ], peerPid: 1)
+        XCTAssertEqual(driver.lastWaitStallMs, 4000)
+
+        // wait --until idle keeps default stall_ms = 5000.
+        _ = router.handle(reqId: "wt3", method: "ui.wait", params: [
+            "target": ["app": "MockApp"], "until": "idle", "timeout_ms": 10000
+        ], peerPid: 1)
+        XCTAssertEqual(driver.lastWaitStallMs, 5000)
+
+        // vision.ocr forwards budget/pagination params and rejects cross-action --query on vision capture.
+        let (ocrResp, _) = router.handle(reqId: "vo1", method: "vision.ocr", params: [
+            "target": ["app": "MockApp"], "query": "Sub", "offset": 2, "max_blocks": 25, "max_chars": 4000
+        ], peerPid: 1)
+        let ocrRes = ocrResp["result"] as? [String: Any]
+        XCTAssertEqual(ocrRes?["total_count"] as? Int, 1)
+        XCTAssertEqual(ocrRes?["truncated"] as? Bool, false)
+        XCTAssertEqual(driver.lastOcrQuery, "Sub")
+        XCTAssertEqual(driver.lastOcrOffset, 2)
+        XCTAssertEqual(driver.lastOcrMaxBlocks, 25)
+        XCTAssertEqual(driver.lastOcrMaxChars, 4000)
+
+        XCTAssertEqual(
+            CliClient(args: ["agent-driver", "vision", "capture", "--app", "MockApp", "--query", "foo"], driver: driver).run(),
+            ExitCode.error.rawValue
+        )
+    }
 }

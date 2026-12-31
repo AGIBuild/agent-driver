@@ -257,7 +257,7 @@ public struct CommandSpec {
             usage: "agent-driver apps [--all] [--pretty]",
             summary: "List running GUI applications.",
             options: [
-                OptionSpec("--all", kind: .bool, description: "Include non-regular/background processes")
+                OptionSpec("--all", kind: .bool, description: "Include background daemons (verbose; omit for GUI apps)")
             ]
         ),
         CommandSpec(
@@ -298,7 +298,7 @@ public struct CommandSpec {
             options: [
                 OptionSpec("--diff", kind: .bool, description: "Return incremental diff against previous revision (if <=60% changed)"),
                 OptionSpec("--base-rev", kind: .value, valueType: .int, placeholder: "<n>", description: "Explicit base revision for diff"),
-                OptionSpec("--scope", kind: .value, placeholder: "<scope>", description: "window (default) | focused | menubar | @eN (container pagination)"),
+                OptionSpec("--scope", kind: .value, placeholder: "<scope>", description: "window (default) | web | focused | menubar | @eN (container pagination)"),
                 OptionSpec("--offset", kind: .value, valueType: .int, placeholder: "<n>", description: "Child offset when paginating a container with --scope @eN"),
                 OptionSpec("--query", kind: .value, placeholder: "<text>", description: "Filter nodes matching label/value/role substring"),
                 OptionSpec("--max-nodes", kind: .value, valueType: .int, placeholder: "<n>", description: "Max @eN refs emitted (default: 250)"),
@@ -374,8 +374,8 @@ public struct CommandSpec {
             includeCommon: true,
             notes: [
                 "'--op type' sends Unicode/Emoji/newlines directly in background via post_to_pid (focus_switched=false) and marks documents dirty.",
-                "'--op paste' preserves/restores system clipboard (clipboard_restored=true) and restores prior focus (focus_restored=true).",
-                "'--op draw_path' streams smooth interpolated drags across [[x,y],...] waypoints with bounds guard & kill-switch cancellation."
+                "'--op paste' preserves/restores system clipboard (clipboard_restored=true) and restores prior focus (focus_restored=true) synchronously; omit --return-diff for lowest latency.",
+                "'--op draw_path' streams smooth vertex-preserving drags across [[x,y],...] waypoints with bounds guard & kill-switch cancellation."
             ]
         ),
         CommandSpec(
@@ -388,7 +388,7 @@ public struct CommandSpec {
                 OptionSpec("--text", kind: .value, placeholder: "<substr>", description: "Substring to wait for in AX tree (--until text)"),
                 OptionSpec("--idle-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Required human idle ms for --until human_idle (default: 3000)"),
                 OptionSpec("--timeout-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Max wait duration in ms (default: 10000)"),
-                OptionSpec("--stall-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Stall threshold in ms (default: 5000)")
+                OptionSpec("--stall-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Stall threshold in ms (default: 5000 for idle; off for text unless set)")
             ],
             includeTarget: true,
             includeCommon: true,
@@ -397,9 +397,9 @@ public struct CommandSpec {
         CommandSpec(
             name: "adapter",
             usage: "agent-driver adapter <list|exec --name N [--app A]> [--args-json JSON]",
-            summary: "List or execute allowlisted Phase 2 in-process adapters (workspace.summary, ide.probe; zero shell execution).",
+            summary: "Allowlisted probes: workspace.summary (displays), ide.probe (IDE/Electron), web.probe (browsers).",
             options: [
-                OptionSpec("--name", kind: .value, placeholder: "<id>", description: "Allowlisted adapter name (e.g. workspace.summary, ide.probe)"),
+                OptionSpec("--name", kind: .value, placeholder: "<id>", description: "workspace.summary | ide.probe (IDE/Electron) | web.probe (browsers)"),
                 OptionSpec("--args-json", kind: .value, placeholder: "<json>", description: "Optional JSON object of adapter arguments")
             ],
             includeTarget: true,
@@ -407,15 +407,19 @@ public struct CommandSpec {
         ),
         CommandSpec(
             name: "vision",
-            usage: "agent-driver vision <capture|ocr> --app <name|id> [--window-id N] [options]",
-            summary: "Opt-in Phase 3 local ScreenCaptureKit single-window capture + Apple Vision OCR (@oN).",
+            usage: "agent-driver vision <capture [--format --out --max-dim] | ocr [--lang --min-confidence --keep-image --query --max-blocks]> --app <name|id>",
+            summary: "Opt-in local ScreenCaptureKit single-window capture (0600) + budgeted Apple Vision OCR (@oN).",
             options: [
-                OptionSpec("--format", kind: .value, placeholder: "<fmt>", description: "Capture image format (default: png)", enumValues: ["png", "jpeg"], enumAliases: ["jpg"]),
-                OptionSpec("--out", kind: .value, placeholder: "<path>", description: "Output path inside captures dir or /tmp (rejects '..')"),
-                OptionSpec("--max-dim", kind: .value, valueType: .int, placeholder: "<n>", description: "Max pixel dimension 256..4096 (default: 2048)"),
-                OptionSpec("--lang", kind: .value, placeholder: "<l1,l2>", description: "Comma-separated BCP-47 OCR languages (default: en-US,zh-Hans)"),
-                OptionSpec("--min-confidence", kind: .value, valueType: .double, placeholder: "<0..1>", description: "Minimum OCR confidence (default: 0.35)"),
-                OptionSpec("--keep-image", kind: .bool, description: "Keep temporary OCR screenshot file and return capture_path")
+                OptionSpec("--format", kind: .value, placeholder: "<fmt>", description: "[capture] Image format (default: png)", enumValues: ["png", "jpeg"], enumAliases: ["jpg"]),
+                OptionSpec("--out", kind: .value, placeholder: "<path>", description: "[capture] Output path inside captures dir or /tmp (rejects '..')"),
+                OptionSpec("--max-dim", kind: .value, valueType: .int, placeholder: "<n>", description: "[capture] Max pixel dimension 256..4096 (default: 2048)"),
+                OptionSpec("--lang", kind: .value, placeholder: "<l1,l2>", description: "[ocr] Comma-separated BCP-47 languages (default: en-US,zh-Hans)"),
+                OptionSpec("--min-confidence", kind: .value, valueType: .double, placeholder: "<0..1>", description: "[ocr] Minimum OCR confidence (default: 0.35)"),
+                OptionSpec("--keep-image", kind: .bool, description: "[ocr] Keep temporary OCR screenshot file and return capture_path"),
+                OptionSpec("--query", kind: .value, placeholder: "<text>", description: "[ocr] Filter OCR blocks matching text substring"),
+                OptionSpec("--offset", kind: .value, valueType: .int, placeholder: "<n>", description: "[ocr] Block offset for pagination (default: 0)"),
+                OptionSpec("--max-blocks", kind: .value, valueType: .int, placeholder: "<n>", description: "[ocr] Max OCR blocks emitted (default: 80)"),
+                OptionSpec("--max-chars", kind: .value, valueType: .int, placeholder: "<n>", description: "[ocr] Max OCR response char budget (default: 6800)")
             ],
             includeTarget: true,
             includeCommon: true

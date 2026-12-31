@@ -17,11 +17,11 @@
   "zero_pollution_rules": [
     "Read-only audit of v1/state.json, v1/driver.log, and ps after kill-switch and daemon stop."
   ],
-  "goal_prompt": "触发一次 `kill-switch` 并正常停止 Daemon，验证所有自启的辅助功能标记已清理、无残留挂死进程且 `v1/driver.log` 不含明文输入正文。",
+  "goal_prompt": "Trigger `kill-switch` and gracefully stop the daemon, then verify all self-enabled accessibility attributes are restored, no lingering daemon processes remain, and `v1/driver.log` contains no plaintext input bodies.",
   "checks": [
-    { "id": "S7.kill-switch", "desc": "kill-switch 释放全部输入", "match": { "cmd": "kill-switch" }, "expect": { "released_inputs": true } },
-    { "id": "S7.daemon-stop", "desc": "后台服务正常退出", "match": { "cmd": "daemon.stop" }, "expect": { "ok": true } },
-    { "id": "S7.clean-state", "desc": "state.json 清零、socket 删除、无残留进程", "manual": true }
+    { "id": "S7.kill-switch", "desc": "kill-switch releases all held inputs", "match": { "cmd": "kill-switch" }, "expect": { "released_inputs": true } },
+    { "id": "S7.daemon-stop", "desc": "Background daemon stops cleanly", "match": { "cmd": "daemon.stop" }, "expect": { "ok": true } },
+    { "id": "S7.clean-state", "desc": "state.json cleared, socket removed, no lingering processes", "manual": true }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },

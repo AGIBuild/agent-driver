@@ -104,6 +104,27 @@ public final class DarwinDriver: PlatformDriver {
     public func ocrWindow(target: TargetQuery, languages: [String], keepImage: Bool, minConfidence: Double) throws -> (CanonicalTarget, OcrResult) {
         try vision.ocrWindow(target: target, languages: languages, keepImage: keepImage, minConfidence: minConfidence)
     }
+    public func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int
+    ) throws -> (CanonicalTarget, OcrResult) {
+        try vision.ocrWindow(
+            target: target,
+            languages: languages,
+            keepImage: keepImage,
+            minConfidence: minConfidence,
+            query: query,
+            offset: offset,
+            maxBlocks: maxBlocks,
+            maxChars: maxChars
+        )
+    }
 
     // MARK: - SemanticTreePort
 
@@ -150,6 +171,39 @@ public final class DarwinDriver: PlatformDriver {
                 rootEl = win
             } else {
                 throw DriverError(.targetNotFound, "No focused element or window found.")
+            }
+        } else if scope == "web" || scope == "web_auto" {
+            guard let win = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else {
+                throw DriverError(.targetNotFound, "Window \(winInfo.windowId) is no longer accessible.")
+            }
+            // In automatic post-action diff mode (`web_auto`), widen to the full window when an attached
+            // modal sheet (e.g. NSOpenPanel / confirmation dialog) appears so sheet controls are immediately visible.
+            if scope == "web_auto" && ax.hasAttachedSheetOrDialog(win) {
+                rootEl = win
+            } else if let wa = ax.findActiveWebArea(in: win) {
+                rootEl = wa
+            } else if scope == "web_auto" {
+                rootEl = win
+            } else {
+                var warmed: AXUIElement? = nil
+                let warmupDeadline = Date().addingTimeInterval(2.0)
+                while Date() < warmupDeadline && warmed == nil {
+                    _ = ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y)
+                    if let refreshedWin = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId),
+                       let wa = ax.findActiveWebArea(in: refreshedWin) {
+                        warmed = wa
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                guard let foundWeb = warmed else {
+                    throw DriverError(
+                        .targetNotFound,
+                        "No active AXWebArea found in window \(winInfo.windowId) of '\(resolved.name)'.",
+                        hint: "Use default --scope window for non-browser apps."
+                    )
+                }
+                rootEl = foundWeb
             }
         } else {
             guard let win = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else {
@@ -388,7 +442,40 @@ public final class DarwinDriver: PlatformDriver {
         textNeedle: String?,
         cancelFlag: () -> Bool
     ) throws -> WaitResult {
-        try waiter.waitForEvent(
+        try waitForEvent(
+            target: target,
+            until: until,
+            timeoutMs: timeoutMs,
+            stallMs: stallMs,
+            watchFile: watchFile,
+            textNeedle: textNeedle,
+            keepA11y: false,
+            cancelFlag: cancelFlag
+        )
+    }
+
+    public func waitForEvent(
+        target: CanonicalTarget,
+        until: String,
+        timeoutMs: Int,
+        stallMs: Int,
+        watchFile: String?,
+        textNeedle: String?,
+        keepA11y: Bool,
+        cancelFlag: () -> Bool
+    ) throws -> WaitResult {
+        if target.pid > 0 && AXIsProcessTrusted() {
+            let appEl = AXUIElementCreateApplication(target.pid)
+            AXUIElementSetMessagingTimeout(appEl, 1.0)
+            ax.ensureEnhancedA11yIfNeeded(
+                pid: target.pid,
+                appEl: appEl,
+                bundleId: target.bundleId,
+                appPath: target.appPath,
+                keepA11y: keepA11y
+            )
+        }
+        return try waiter.waitForEvent(
             target: target,
             until: until,
             timeoutMs: timeoutMs,
@@ -396,12 +483,19 @@ public final class DarwinDriver: PlatformDriver {
             watchFile: watchFile,
             textNeedle: textNeedle,
             textCheck: { [self] in
-                guard let needle = textNeedle?.lowercased(), !needle.isEmpty,
-                      let raw = try? captureRawTree(
-                        target: TargetQuery(pid: target.pid, windowId: target.windowId),
-                        scope: "window", scopeHandle: nil, offset: 0, visitBudget: 12000, maxDepth: 64, includeBounds: false, keepA11y: false
-                      ) else { return false }
-                return treeContainsText(raw.root, needle: needle)
+                guard let needle = textNeedle, !needle.isEmpty else { return false }
+                let wid: Int
+                if let existing = target.windowId, existing > 0 {
+                    wid = existing
+                } else if let (_, winInfo) = try? appWindows.resolveWindow(TargetQuery(pid: target.pid)) {
+                    wid = winInfo.windowId
+                } else {
+                    return false
+                }
+                guard let axWin = appWindows.findAxWindow(pid: target.pid, windowId: wid) else {
+                    return false
+                }
+                return ax.containsText(in: axWin, needle: needle, visitBudget: 12000, maxDepth: 64)
             },
             cancelFlag: cancelFlag
         )
@@ -415,11 +509,5 @@ public final class DarwinDriver: PlatformDriver {
 
     private func normalizeMenuTitle(_ s: String) -> String {
         s.replacingOccurrences(of: "…", with: "...").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    private func treeContainsText(_ node: SemanticNode, needle: String) -> Bool {
-        if node.label.lowercased().contains(needle) { return true }
-        if let v = node.value, v.lowercased().contains(needle) { return true }
-        return node.children.contains { treeContainsText($0, needle: needle) }
     }
 }

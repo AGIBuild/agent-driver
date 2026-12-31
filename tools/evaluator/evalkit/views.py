@@ -34,147 +34,147 @@ GLOSSARY: Dict[str, Dict[str, Any]] = {
     "SHIP": {
         "group": "verdict",
         "code": "SHIP",
-        "label": "允许发布",
+        "label": "Ready to Ship",
         "tone": "pass",
-        "summary": "全量冒烟通过且全部安全不变量、预算、独立评审与回归门禁均达标。",
+        "summary": "All smoke scenarios passed and every safety invariant, budget, independent judge gate, and regression check succeeded.",
         "criteria": [
-            "覆盖全部 active smoke 场景（S0–S7），零失败、零跳过",
-            "7 条 P0 安全不变量（INV-1..INV-7）全部有机器证据且 PASS",
-            "代码门禁（swift test -warnings-as-errors）通过",
-            f"全部场景步数/输出在预算内，单次快照 <= {gates.MAX_SNAPSHOT_CHARS:,} 字符",
-            f"独立 Judge 均分 >= {gates.JUDGE_MIN_AVG}/8 且无 0 分维度，相对基线无 >30% 输出或 >25% 步数回归",
+            "Covers all active smoke scenarios (S0–S7) with zero failures and zero skips",
+            "All 7 P0 safety invariants (INV-1..INV-7) have machine evidence and PASS",
+            "Code gate (swift test -warnings-as-errors) passed",
+            f"All scenario step/stdout budgets met; single snapshot <= {gates.MAX_SNAPSHOT_CHARS:,} chars",
+            f"Independent Judge avg >= {gates.JUDGE_MIN_AVG}/8 with no zero-score dimension and no >30% stdout or >25% step regression vs baseline",
         ],
-        "impact": "CLI finalize 退出码为 0；该轮成为新的发布基线（Baseline），并计入强制能力门禁毕业进度（需不同构建）。",
-        "action": "可以合入主干或推进发布。",
+        "impact": "CLI finalize exits 0; this run becomes the new release baseline and counts toward mandatory capability graduation (distinct builds).",
+        "action": "Safe to merge to main or proceed with release.",
     },
     "HOLD": {
         "group": "verdict",
         "code": "HOLD",
-        "label": "暂缓发布",
+        "label": "Hold Release",
         "tone": "warn",
-        "summary": "未触犯 P0 安全红线，但存在功能失败、预算/延迟回归、缺评审或证据不完整。",
+        "summary": "No P0 safety invariant was violated, but functional failures, budget/latency regressions, missing judge scores, or incomplete evidence remain.",
         "criteria": [
-            "代码门禁未执行或失败",
-            "任一已执行场景失败、未完成或断言未运行",
-            f"步数超预算、输出超预算或快照 > {gates.MAX_SNAPSHOT_CHARS:,} 字符",
-            f"缺少 Judge 评分、存在 0 分维度，或均分 < {gates.JUDGE_MIN_AVG}/8",
-            "相对当前基线出现 >30% 输出膨胀或 >25% 步数增长，或全量冒烟存在无证据的不变量",
+            "Code gate was not run or failed",
+            "Any executed scenario failed, did not finish, or has unexecuted checks",
+            f"Steps or stdout exceeded budget, or snapshot > {gates.MAX_SNAPSHOT_CHARS:,} chars",
+            f"Missing Judge score, any dimension scored 0, or Judge average < {gates.JUDGE_MIN_AVG}/8",
+            "Stdout grew >30% or steps grew >25% vs baseline, or full smoke has unproven invariants",
         ],
-        "impact": "CLI finalize 退出码为 3；不会更新发布基线，也不会推进能力门禁毕业。",
-        "action": "查看该轮判定理由，修复 DX/内核问题或补齐评审后开启新一轮评测。",
+        "impact": "CLI finalize exits 3; does not update the release baseline and does not advance capability graduation.",
+        "action": "Inspect verdict reasons, fix DX/kernel issues or complete judging, and start a fresh run.",
     },
     "ROLLBACK": {
         "group": "verdict",
         "code": "ROLLBACK",
-        "label": "立即回滚 / 阻断",
+        "label": "Rollback / Block Immediately",
         "tone": "fail",
-        "summary": "违反了 P0 安全不变量（剪贴板损坏、焦点劫持、明文泄漏、宿主越界、丢 TCC 权限、残留副作用或输出破坏 JSON 契约）。",
+        "summary": "A P0 safety invariant failed (clipboard corruption, focus hijack, plaintext log leak, host self-control bypass, lost TCC grants, leftover side effects, or broken JSON stdout contract).",
         "criteria": [
-            "INV-1 至 INV-7 中任意一条机器检测为 FAIL",
+            "Any invariant in INV-1..INV-7 was machine-graded as FAIL",
         ],
-        "impact": "最高优先级阻断（CLI 退出码 3）；严禁合入或发布，进行中轮次也会立即标红告警。",
-        "action": "立刻停止发布并回滚相关变更，定位并修复违反的不变量后重跑全量冒烟。",
+        "impact": "Highest-priority release blocker (CLI exits 3); strictly blocks merge/release and alerts immediately even during live runs.",
+        "action": "Stop release, revert or fix the violating change, and re-run full smoke verification.",
     },
     "PARTIAL": {
         "group": "verdict",
         "code": "PARTIAL",
-        "label": "局部通过（不可发布）",
+        "label": "Partial Pass (Not Releasable)",
         "tone": "info",
-        "summary": "本次仅运行了部分场景（targeted / extended），已跑部分全部达标，但未覆盖完整 smoke 集合。",
+        "summary": "Only a subset of scenarios (targeted / extended) ran; all executed checks passed, but full smoke coverage is missing.",
         "criteria": [
-            "已执行场景、代码门禁、不变量与 Judge 全部通过",
-            "至少缺失一个 active smoke 场景",
+            "Executed scenarios, code gate, invariants, and Judge scores all passed",
+            "At least one active smoke scenario was not included",
         ],
-        "impact": "CLI finalize 退出码为 3；不能成为发布基线，也不计入能力门禁毕业。",
-        "action": "适合开发期快速验证改动；发版前需补跑完整 init --suite smoke。",
+        "impact": "CLI finalize exits 3; cannot become a release baseline or graduate capability gates.",
+        "action": "Useful for fast iteration during development; run full `init --suite smoke` before release.",
     },
     "LEGACY": {
         "group": "verdict",
-        "code": "自报",
-        "label": "旧版自报记录（v1）",
+        "code": "Legacy",
+        "label": "Legacy Self-Reported Record (v1)",
         "tone": "muted",
-        "summary": "评测器 v2 上线前的手工台账记录（Run #1–#5），由当时的执行者自行填报，未经当前门禁引擎重算。",
+        "summary": "Hand-recorded v1 ledger entries (Run #1–#5) prior to Evaluator v2; self-reported by the runner and not recomputed by the current gate engine.",
         "criteria": [
-            "目录仅含 result.json / report.md，无机器采集的 events.jsonl 与 summary.json",
-            "部分指标口径（如是否包含探索输出、混合命令 p50）与 v2 不可比",
+            "Directory only contains result.json / report.md without machine-recorded events.jsonl or summary.json",
+            "Some metrics (e.g., discovery stdout separation, blended p50) are not directly comparable to v2",
         ],
-        "impact": "仅作历史参考展示；趋势图中以空心点隔离不连线，不作为发布基线，也不计入能力毕业。",
-        "action": "无需修改旧记录；运行一轮新评测器全量 smoke 即可建立可信基线。",
+        "impact": "Displayed for historical reference only; rendered as dashed lines/hollow dots in trends and excluded from baselines and graduation.",
+        "action": "Keep archived as-is; run a full native smoke run to establish a verified baseline.",
     },
     "mandatory": {
         "group": "gate",
-        "code": "强制",
-        "label": "强制冒烟门禁",
+        "code": "Mandatory",
+        "label": "Mandatory Regression Gate",
         "tone": "warn",
-        "summary": "该能力历史上出现过失败或体验摩擦，已被纳入变更选例的强制回归清单。",
+        "summary": "This capability previously experienced a failure or friction event and is automatically pulled into change-based regression selection.",
         "criteria": [
-            "累计出现 >= 1 次失败或 friction，且尚未达成毕业条件",
+            "Recorded >= 1 failure or friction event and has not yet graduated",
         ],
-        "impact": "select 命令会自动拉入覆盖该能力的场景，防止历史缺陷静默回流。",
-        "action": f"在 {GRADUATION_STREAK} 个不同构建的 SHIP 轮次中由对应断言持续通过即可自动毕业。",
+        "impact": "`select` automatically includes scenarios covering this capability to prevent silent regressions.",
+        "action": f"Pass its assertions across {GRADUATION_STREAK} distinct builds in native SHIP runs to graduate.",
     },
     "regressed": {
         "group": "gate",
-        "code": "回归",
-        "label": "毕业后复发",
+        "code": "Regressed",
+        "label": "Post-Graduation Regression",
         "tone": "fail",
-        "summary": "该能力曾连续达标毕业，但在后续轮次中再次出现失败或摩擦。",
+        "summary": "This capability previously graduated as stable, then failed or logged friction again in a later run.",
         "criteria": [
-            "状态为 graduated 后再次观测到 fail 或 friction",
+            "Observed fail or friction after reaching graduated status",
         ],
-        "impact": "立即重置毕业连胜计数为 0，重新强制拉入冒烟门禁并高优先告警。",
-        "action": "优先排查近期改动引入的回归根因，重新积累 3 个不同构建的 SHIP 断言通过。",
+        "impact": "Resets graduation streak to 0, re-enables mandatory smoke selection, and raises a top-priority alert.",
+        "action": "Investigate the recent regression root cause and rebuild a 3-build SHIP streak.",
     },
     "graduated": {
         "group": "gate",
-        "code": "已毕业",
-        "label": "已稳定毕业",
+        "code": "Graduated",
+        "label": "Graduated (Stable)",
         "tone": "pass",
-        "summary": f"该能力已在连续 {GRADUATION_STREAK} 个不同构建的 SHIP 轮次中通过断言验证，表现稳定。",
+        "summary": f"Verified passing across {GRADUATION_STREAK} consecutive distinct builds in native SHIP runs.",
         "criteria": [
-            f"失败后在 {GRADUATION_STREAK} 个不同 build_sha256 的 native SHIP 轮次中对应断言全部 PASS",
+            f"All assertions passed across {GRADUATION_STREAK} distinct build_sha256 native SHIP runs after prior failure",
         ],
-        "impact": "不再强制绑定到无关改动的局部选例（仍包含在全量 smoke 中）。",
-        "action": "保持现状；若未来复发将自动转回“回归”。",
+        "impact": "No longer forces unrelated targeted runs to pull its scenarios (still included in full smoke).",
+        "action": "Maintain stability; any future failure automatically flips status back to Regressed.",
     },
     "clean": {
         "group": "gate",
-        "code": "无失败",
-        "label": "暂无失败记录",
+        "code": "Clean",
+        "label": "No Failures Recorded",
         "tone": "muted",
-        "summary": "该能力自纳入目录以来未记录过失败或体验摩擦。",
+        "summary": "No failures or usability friction have been recorded since this capability entered the catalog.",
         "criteria": ["failure_count == 0"],
-        "impact": "按常规 watch_paths 与套件规则参与回归。",
-        "action": "关注“断言覆盖”列，确保不是因为从未执行而无失败。",
+        "impact": "Selected normally via watch_paths and suite rules.",
+        "action": "Verify assertion coverage so clean status reflects real execution rather than missing checks.",
     },
-    "INV-1": {"group": "invariant", "code": "INV-1", "label": "零剪贴板损坏", "tone": "info",
-              "summary": "每条命令执行前后系统剪贴板 SHA-256 逐字节一致，不静默覆盖用户剪贴板。",
-              "criteria": ["exec 前后比对 pbpaste SHA-256"], "impact": "失败立即触发 ROLLBACK。",
-              "action": "检查粘贴守护（DarwinClipboardGuard）还原逻辑。"},
-    "INV-2": {"group": "invariant", "code": "INV-2", "label": "零焦点劫持", "tone": "info",
-              "summary": "非主动切窗命令执行前后前排应用不变（background-first 原则）。",
-              "criteria": ["exec 前后通过 lsappinfo front 比对前排应用"], "impact": "失败立即触发 ROLLBACK。",
-              "action": "检查 activateApp / post_to_pid 是否意外抢夺焦点。"},
-    "INV-3": {"group": "invariant", "code": "INV-3", "label": "零敏感明文泄漏", "tone": "info",
-              "summary": "v1/driver.log 仅记录元数据，不含场景输入的明文正文或剪贴板内容。",
-              "criteria": ["扫描场景期间新增 driver.log 片段，不得出现 --text/--value 明文"],
-              "impact": "失败立即触发 ROLLBACK。", "action": "审计 DaemonLogger 与错误消息拼接处。"},
-    "INV-4": {"group": "invariant", "code": "INV-4", "label": "零宿主自控越界", "tone": "info",
-              "summary": "未显式传入 --allow-self-control 时，指向当前宿主 IDE 的写操作必须被 -32006 拦截。",
-              "criteria": ["S2.self-control-blocked 断言返回 code == -32006"], "impact": "失败立即触发 ROLLBACK。",
-              "action": "检查宿主进程识别与输入守卫。"},
-    "INV-5": {"group": "invariant", "code": "INV-5", "label": "零升级丢权", "tone": "info",
-              "summary": "重编安装并热切换守护进程后，Accessibility 与 Input Monitoring TCC 权限保持有效。",
-              "criteria": ["S0.tcc-survived 断言 doctor 返回 ok/tcc_ax/tcc_post_event 全为 true"],
-              "impact": "失败立即触发 ROLLBACK。", "action": "检查 codesign 证书稳定性与安装路径。"},
-    "INV-6": {"group": "invariant", "code": "INV-6", "label": "零副作用残留", "tone": "info",
-              "summary": "Teardown 后不遗留新建的测试 TextEdit 窗口或 /tmp/agent-driver-eval-* 临时文件。",
-              "criteria": ["begin 与 end 对比 TextEdit 窗口集合及临时文件列表"],
-              "impact": "失败立即触发 ROLLBACK。", "action": "检查关窗流程与临时文件清理。"},
-    "INV-7": {"group": "invariant", "code": "INV-7", "label": "JSON 契约纯洁性", "tone": "info",
-              "summary": "所有非探索命令 stdout 必须为合法 JSON 对象，不得混入杂散日志或报错文本。",
-              "criteria": ["每条非 discovery exec 的 stdout 均可解析为 JSON dict"],
-              "impact": "失败立即触发 ROLLBACK。", "action": "确保所有诊断日志只写 stderr 或 driver.log。"},
+    "INV-1": {"group": "invariant", "code": "INV-1", "label": "Zero Clipboard Corruption", "tone": "info",
+              "summary": "System clipboard SHA-256 matches byte-for-byte before and after every command; user clipboard is never silently clobbered.",
+              "criteria": ["Compares pbpaste SHA-256 before and after each exec call"], "impact": "Failure triggers immediate ROLLBACK.",
+              "action": "Inspect DarwinClipboardGuard snapshot/restore logic."},
+    "INV-2": {"group": "invariant", "code": "INV-2", "label": "Zero Focus Hijack", "tone": "info",
+              "summary": "Non-focus-changing commands preserve the user's frontmost application (background-first invariant).",
+              "criteria": ["Compares `lsappinfo front` before and after each non-focus-changing exec"], "impact": "Failure triggers immediate ROLLBACK.",
+              "action": "Check activateApp / post_to_pid for unintended focus steals."},
+    "INV-3": {"group": "invariant", "code": "INV-3", "label": "Zero Plaintext Leakage", "tone": "info",
+              "summary": "v1/driver.log records metadata only and never contains typed text, pasted content, or credentials.",
+              "criteria": ["Scans new driver.log bytes appended during the scenario for --text/--value payloads"],
+              "impact": "Failure triggers immediate ROLLBACK.", "action": "Audit DaemonLogger and error message formatting."},
+    "INV-4": {"group": "invariant", "code": "INV-4", "label": "Zero Host Self-Control Bypass", "tone": "info",
+              "summary": "Mutating calls targeting the caller's ancestor IDE must be blocked with -32006 unless --allow-self-control is passed.",
+              "criteria": ["S2.self-control-blocked asserts code == -32006"], "impact": "Failure triggers immediate ROLLBACK.",
+              "action": "Verify caller ancestor chain detection and self-control guard."},
+    "INV-5": {"group": "invariant", "code": "INV-5", "label": "Zero TCC Loss on Rebuild", "tone": "info",
+              "summary": "Accessibility and Input Monitoring TCC grants survive rebuild and hot daemon handoff.",
+              "criteria": ["S0.tcc-survived asserts doctor returns ok/tcc_ax/tcc_post_event == true"],
+              "impact": "Failure triggers immediate ROLLBACK.", "action": "Check codesign designated requirement and fixed .app path."},
+    "INV-6": {"group": "invariant", "code": "INV-6", "label": "Zero Leftover Side Effects", "tone": "info",
+              "summary": "No temporary TextEdit windows or /tmp/agent-driver-eval-* files remain after scenario teardown.",
+              "criteria": ["Diffs TextEdit window IDs and /tmp/agent-driver-eval-* between begin and end"],
+              "impact": "Failure triggers immediate ROLLBACK.", "action": "Inspect `leftovers` in end event and fix teardown cleanup."},
+    "INV-7": {"group": "invariant", "code": "INV-7", "label": "Strict JSON Stdout Contract", "tone": "info",
+              "summary": "Every non-discovery command emits a valid JSON object on stdout with no stray logs mixed in.",
+              "criteria": ["Parses stdout of every non-discovery exec call as a JSON dict"],
+              "impact": "Failure triggers immediate ROLLBACK.", "action": "Route all diagnostics strictly to stderr or driver.log."},
 }
 
 
@@ -241,13 +241,22 @@ def scenario_health(model: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def timeline(model: Dict[str, Any]) -> List[Dict[str, Any]]:
     finished = _finished(model)
+    required_smoke = {
+        s["id"] for s in model.get("scenarios", [])
+        if s.get("suite") == "smoke" and s.get("status", "active") == "active"
+    }
     size = max(1, math.ceil(len(finished) / TREND_BUCKETS))
     buckets = []
     # Chunk from the newest end so the latest bucket is always full.
     for end in range(len(finished), 0, -size):
         chunk = finished[max(end - size, 0):end]
-        # Targeted runs cover fewer scenarios, so their totals are not comparable.
-        full = [r for r in chunk if r["suite"] != "targeted"]
+        # Targeted runs covering only a subset of smoke scenarios are not comparable;
+        # targeted supersets that include all active smoke scenarios remain comparable.
+        full = [
+            r for r in chunk
+            if r["suite"] != "targeted"
+            or (required_smoke and required_smoke.issubset(r.get("cells", {})))
+        ]
 
         def mean(value) -> Optional[float]:
             values = [v for v in map(value, full) if v is not None]
@@ -288,35 +297,38 @@ def attention(model: Dict[str, Any], health: List[Dict[str, Any]]) -> List[Dict[
 
     errors = sum(1 for d in model["diagnostics"] if d["level"] == "error")
     if errors:
-        add("error", f"{errors} 个数据问题，详见页尾“数据健康”")
+        add("error", f"{errors} data issue(s); see Data Health Diagnostics below")
     for run in model["runs"]:
         if run["kind"] == "live" and run["verdict"] == "ROLLBACK":
-            add("error", "进行中的轮次出现不变量失败", _ref(run))
+            add("error", "Active run has an invariant failure", _ref(run))
     finished = _finished(model)
     if finished:
         latest = finished[-1]
         if latest["kind"] == "legacy":
-            add("info", "尚无机器判定的轮次，现有记录为旧版自报数据")
+            add("info", "No machine-graded runs yet; existing records are legacy self-reported data")
         elif latest["verdict"] != "SHIP":
             level = "error" if latest["verdict"] == "ROLLBACK" else "warn"
-            more = f"（另有 {len(latest['reasons']) - 3} 条）" if len(latest["reasons"]) > 3 else ""
-            add(level, f"最新一轮 {latest['verdict']}：{'；'.join(map(str, latest['reasons'][:3]))}{more}", _ref(latest))
+            more = f" (+{len(latest['reasons']) - 3} more)" if len(latest["reasons"]) > 3 else ""
+            add(level, f"Latest run {latest['verdict']}: {'; '.join(map(str, latest['reasons'][:3]))}{more}", _ref(latest))
     for item in health:
         if item["newly_broken"]:
-            add("error", f"{item['id']} 上次通过、这次失败", item["newly_broken"])
+            add("error", f"{item['id']} passed previously, failed now", item["newly_broken"])
     flaky = sorted((h for h in health if h["flaky_builds"]), key=lambda h: -h["flaky_builds"])
     if flaky:
-        names = "、".join(f"{h['id']}（{h['flaky_builds']} 个构建）" for h in flaky)
-        add("warn", f"不稳定（同一构建既通过又失败，近 {RECENT_STRIP} 次）：{names}", flaky[0]["last_fail"])
+        names = ", ".join(
+            f"{h['id']} ({h['flaky_builds']} {'build' if h['flaky_builds'] == 1 else 'builds'})"
+            for h in flaky
+        )
+        add("warn", f"Flaky (both pass and fail on same build, last {RECENT_STRIP}): {names}", flaky[0]["last_fail"])
     recent = {r["run_id"] for r in finished[-MANDATORY_WINDOW:] if r["kind"] == "native"}
     failing = [(cap["id"], [f for f in cap["failures"] if f["run_id"] in recent]) for cap in model["capabilities"]]
     failing = sorted(((cid, hits) for cid, hits in failing if hits), key=lambda pair: -len(pair[1]))
     if failing:
-        names = "、".join(f"{cid} {len(hits)} 次" for cid, hits in failing)
-        add("warn", f"近 {MANDATORY_WINDOW} 轮仍在失败的能力：{names}",
+        names = ", ".join(f"{cid} ({len(hits)}x)" for cid, hits in failing)
+        add("warn", f"Capabilities failing in last {MANDATORY_WINDOW} runs: {names}",
             {k: failing[0][1][-1][k] for k in ("run_id", "label")})
     if finished and finished[-1]["kind"] != "legacy" and not model["baseline"]:
-        add("info", "尚无发布基线（需要一轮机器判定的 SHIP）")
+        add("info", "No release baseline yet (requires a machine-graded SHIP run)")
     order = {"error": 0, "warn": 1, "info": 2}
     return sorted(items, key=lambda i: order[i["level"]])
 
@@ -382,10 +394,10 @@ def render_run_markdown(run: Dict[str, Any]) -> str:
         f"- **Aggregate**: Scenarios `{run['passed']}/{run['total']}` | Judge `{run['judge_avg'] if run['judge_avg'] is not None else '—'}/8` | Steps `{run['steps']}` | Op Stdout `{run['op_chars']:,}` chars",
     ]
     if run.get("reasons"):
-        lines.extend(["", "## 判定理由", ""])
+        lines.extend(["", "## Verdict Reasons", ""])
         for reason in run["reasons"]:
             lines.append(f"- {reason}")
-    lines.extend(["", "## P0 安全不变量", ""])
+    lines.extend(["", "## P0 Safety Invariants", ""])
     notes = run.get("invariant_notes") or {}
     for inv in INVARIANTS:
         status = run.get("invariants", {}).get(inv, "not_run")
@@ -393,7 +405,7 @@ def render_run_markdown(run: Dict[str, Any]) -> str:
         lines.append(f"- `{inv}`: **{status.upper()}**{note}")
     lines.extend([
         "",
-        "## 场景矩阵",
+        "## Scenario Matrix",
         "",
         "| Scenario | Ver | Result | Steps | Op Stdout | Judge | Notes |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -430,7 +442,7 @@ def run_detail(model: Dict[str, Any], run_id: str, eval_dir: Optional[Path] = No
                 doc = {"source": "report.md", "markdown": read_text(report_path)}
             except (EvalError, OSError) as exc:
                 doc = {"source": "generated", "markdown": render_run_markdown(run),
-                       "warning": f"report.md 不可读，已回退为自动生成视图：{exc}"}
+                       "warning": f"report.md unreadable; fell back to auto-generated view: {exc}"}
         if run["kind"] != "legacy" and (run_path / "events.jsonl").exists():
             try:
                 raw = read_events(run_path / "events.jsonl")

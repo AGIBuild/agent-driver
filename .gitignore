@@ -4,3 +4,5 @@ dist/
 *.o
 *.dSYM/
 __pycache__/
+trace.local.jsonl
+

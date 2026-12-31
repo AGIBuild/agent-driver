@@ -8,6 +8,7 @@ run (last good copy, or quarantine) and never the whole model.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -269,6 +270,23 @@ class Projector:
 
         # Legacy records predate every native run.
         runs.sort(key=lambda r: (r["kind"] != "legacy", r["started_at"], r["run_id"]))
+        next_num = 1
+        numbered: List[Dict[str, Any]] = []
+        for r in runs:
+            explicit = None
+            if r["label"].startswith("Run #"):
+                try:
+                    explicit = int(r["label"].split("#", 1)[1])
+                except ValueError:
+                    explicit = None
+            if explicit is None:
+                m = re.search(r"-run-(\d+)$", r["run_id"])
+                if m:
+                    explicit = int(m.group(1))
+            num = explicit if explicit is not None else next_num
+            next_num = max(next_num, num + 1)
+            numbered.append({**r, "label": f"Run #{num}", "run_number": num})
+        runs = numbered
         return {
             "scenarios": [
                 {k: sc[k] for k in ("id", "title", "suite", "tier", "version", "status")}

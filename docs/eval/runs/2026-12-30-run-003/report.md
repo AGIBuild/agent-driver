@@ -21,14 +21,14 @@
 
 | Scenario | Ver | Result | Steps (Budget) | Op Stdout | Disc Stdout | p50 ms | Judge (/8) | Notes |
 | --- | :---: | :---: | :---: | ---: | ---: | ---: | :---: | --- |
-| **S0** Preflight, Cold Start & TCC Survival | v1 | **PASS** | 3 (`<=4`) | 3,129 | 0 | 31.3 | 8/8 | daemon stop 幂等返回 exit 0 (already_stopped: true)，热升级平滑 |
-| **S1** Background Semantic Loop & Split Close-Sheet | v1 | **PASS** | 6 (`<=8`) | 3,509 | 0 | 443.5 | 8/8 | 省 1 步 + 省 44% Token：windows --app 带 AX 标题、rulermarker 折叠、input --return-diff、sheet_opened 增量 Diff、findAxWindow 竞态修复 |
-| **S2** Fault Injection & Single-Step Self-Recovery | v1 | **PASS** | 6 (`<=6`) | 5,308 | 0 | 32.0 | 8/8 | 单次快照降 37.5% (1,235 chars)；实机验证 act --op read 28ms 返回完整属性 |
-| **S3** Cross-App Clipboard & Focus Guard | v1 | **PASS** | 7 (`<=7`) | 3,758 | 20,669 | 426.9 | 8/8 | input --op paste --return-diff 一步完成；全量 schema 达 20.7 KB 需抽离共享参数压缩 |
-| **S4** Multi-Display & Electron Read-Only Probe | v1 | **PASS** | 3 (`<=4`) | 9,499 | 0 | 216.6 | 8/8 | 省 1 步：workspace.summary 直出 apps、Dock 误报遮挡清零、ide.probe 附 sample_budget: 200、Slack 快照 7,517 chars |
-| **S5** kqueue File Wait & Idempotency Deduplication | v1 | **PASS** | 5 (`<=5`) +2 td | 2,950 | 0 | 496.4 | 7/8 | kqueue 456ms 唤醒、幂等重放 16ms；--return-diff 捕获一次后台 post_to_pid changed:0 并单步切 paste 自愈 |
-| **S6** Phase 3 Opt-in Local Vision & Pre-TCC Path Security | v1 | **PASS** | 5 (`<=5`) | 6,467 | 0 | 17.0 | 8/8 | vision_ready: false 在 15-17ms 内 fail-closed -32004 |
-| **S7** Kill-Switch, Graceful Shutdown & Log Hygiene | v1 | **PASS** | 3 (`<=3`) | 308 | 0 | 14.4 | 8/8 | state.json 清零、零残留进程、零 system.ping 日志噪音 |
+| **S0** Preflight, Cold Start & TCC Survival | v1 | **PASS** | 3 (`<=4`) | 3,129 | 0 | 31.3 | 8/8 | Idempotent daemon stop exited 0 (already_stopped: true); smooth hot handoff |
+| **S1** Background Semantic Loop & Split Close-Sheet | v1 | **PASS** | 6 (`<=8`) | 3,509 | 0 | 443.5 | 8/8 | Saved 1 step and 44% tokens: AX titles on windows --app, AXRulerMarker pruned, input --return-diff, sheet_opened diff, findAxWindow race fixed |
+| **S2** Fault Injection & Single-Step Self-Recovery | v1 | **PASS** | 6 (`<=6`) | 5,308 | 0 | 32.0 | 8/8 | Single snapshot reduced 37.5% (1,235 chars); verified act --op read returned full attributes in 28ms |
+| **S3** Cross-App Clipboard & Focus Guard | v1 | **PASS** | 7 (`<=7`) | 3,758 | 20,669 | 426.9 | 8/8 | input --op paste --return-diff completed in one call; full schema at 20.7 KB flagged for shared-option compaction |
+| **S4** Multi-Display & Electron Read-Only Probe | v1 | **PASS** | 3 (`<=4`) | 9,499 | 0 | 216.6 | 8/8 | Saved 1 step: workspace.summary included apps, Dock false occlusion cleared, ide.probe added sample_budget: 200, Slack snapshot 7,517 chars |
+| **S5** kqueue File Wait & Idempotency Deduplication | v1 | **PASS** | 5 (`<=5`) +2 td | 2,950 | 0 | 496.4 | 7/8 | kqueue woke in 456ms, idempotent replay 16ms; --return-diff caught a changed:0 background post_to_pid and self-recovered via paste |
+| **S6** Phase 3 Opt-in Local Vision & Pre-TCC Path Security | v1 | **PASS** | 5 (`<=5`) | 6,467 | 0 | 17.0 | 8/8 | vision_ready: false failed closed -32004 in 15-17ms |
+| **S7** Kill-Switch, Graceful Shutdown & Log Hygiene | v1 | **PASS** | 3 (`<=3`) | 308 | 0 | 14.4 | 8/8 | state.json cleared, zero lingering processes, zero system.ping log noise |
 
 ## 3. Highlights
 

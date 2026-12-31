@@ -65,22 +65,29 @@ public final class DarwinInput {
         guard let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] else { return }
 
         let readableIds = wins.compactMap { ax.axWindowId(of: $0) }
+        var effectiveWid = wid
         if !readableIds.isEmpty && !readableIds.contains(wid) {
-            throw DriverError(
-                .targetNotFound,
-                "Target window \(wid) of '\(target.name)' is no longer present in Accessibility windows; refused to send keyboard input to another window.",
-                hint: "Run 'agent-driver windows --app \"\(target.name)\"' to obtain a live --window-id."
-            )
+            // If `wid` is an attached modal sheet (e.g. XPC NSOpenPanel), resolve to its parent AXWindow.
+            if let hostWin = wins.first(where: { ax.attachedSheetWindowIds(for: $0).contains(wid) }),
+               let hostWid = ax.axWindowId(of: hostWin) {
+                effectiveWid = hostWid
+            } else {
+                throw DriverError(
+                    .targetNotFound,
+                    "Target window \(wid) of '\(target.name)' is no longer present in Accessibility windows; refused to send keyboard input to another window.",
+                    hint: "Run 'agent-driver windows --app \"\(target.name)\"' to obtain a live --window-id."
+                )
+            }
         }
         guard wins.count > 1 else { return }
 
         if let mainEl = ax.elementAttr(appEl, kAXMainWindowAttribute),
-           ax.axWindowId(of: mainEl) == wid {
+           ax.axWindowId(of: mainEl) == effectiveWid {
             return
         }
-        guard let targetWin = wins.first(where: { ax.axWindowId(of: $0) == wid }) else {
+        guard let targetWin = wins.first(where: { ax.axWindowId(of: $0) == effectiveWid }) else {
             if !readableIds.isEmpty {
-                throw DriverError(.targetNotFound, "Target window \(wid) of '\(target.name)' could not be located.")
+                throw DriverError(.targetNotFound, "Target window \(effectiveWid) of '\(target.name)' could not be located.")
             }
             return
         }
@@ -90,11 +97,11 @@ public final class DarwinInput {
 
         if let mainEl = ax.elementAttr(appEl, kAXMainWindowAttribute),
            let currentMain = ax.axWindowId(of: mainEl),
-           currentMain != wid {
+           currentMain != effectiveWid {
             throw DriverError(
                 .actionFailed,
-                "Target window \(wid) is not the active main window of '\(target.name)' (main is \(currentMain)); refused to send keyboard input to the wrong window.",
-                hint: "Focus window \(wid) first with 'agent-driver window --app \"\(target.name)\" --window-id \(wid) --op focus' or use 'act --op set_value'."
+                "Target window \(effectiveWid) is not the active main window of '\(target.name)' (main is \(currentMain)); refused to send keyboard input to the wrong window.",
+                hint: "Focus window \(effectiveWid) first with 'agent-driver window --app \"\(target.name)\" --window-id \(effectiveWid) --op focus' or use 'act --op set_value'."
             )
         }
     }
@@ -125,15 +132,28 @@ public final class DarwinInput {
         allowFocusFallback: Bool,
         restoreFocus: Bool,
         ignoreHumanIdle: Bool,
+        requireActiveFocus: Bool = false,
         _ body: () throws -> Void
     ) throws -> (focusSwitched: Bool, focusRestored: Bool) {
         try enforceHumanIdleGuard(ignore: ignoreHumanIdle)
         let wid = target.windowId ?? 0
 
+        func attachedSheetIdsForTarget() -> Set<Int> {
+            guard wid > 0, AXIsProcessTrusted() else { return [] }
+            let appEl = AXUIElementCreateApplication(target.pid)
+            AXUIElementSetMessagingTimeout(appEl, 0.5)
+            guard let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
+            if let targetWin = wins.first(where: { ax.axWindowId(of: $0) == wid }) {
+                return ax.attachedSheetWindowIds(for: targetWin)
+            }
+            return []
+        }
+
         func evaluatePoints() throws -> String? {
             let cgList = ax.cgWindowList()
+            let sheetIds = attachedSheetIdsForTarget()
             for pt in points {
-                switch ax.checkPointForWindow(point: pt, targetWindowId: wid, cgList: cgList) {
+                switch ax.checkPointForWindow(point: pt, targetWindowId: wid, cgList: cgList, allowedSheetWindowIds: sheetIds) {
                 case .clear:
                     continue
                 case .outOfBounds(let wb):
@@ -155,38 +175,54 @@ public final class DarwinInput {
             return nil
         }
 
-        guard let occluder = try evaluatePoints() else {
+        let occluder = try evaluatePoints()
+        let prevFrontPid = ax.frontmostPid()
+        let needsActivation = (occluder != nil) || (requireActiveFocus && prevFrontPid != target.pid)
+
+        if !needsActivation {
             try body()
             return (false, false)
         }
 
         guard allowFocusFallback else {
             let pt = points.first ?? .zero
+            if let occ = occluder {
+                throw DriverError(
+                    .actionFailed,
+                    "Target point (\(Int(pt.x)),\(Int(pt.y))) in '\(target.name)' is occluded by '\(occ)'; refused to click into another window.",
+                    hint: "Focus the target window first or omit --no-focus-fallback so agent-driver can transiently raise and restore focus."
+                )
+            }
             throw DriverError(
                 .actionFailed,
-                "Target point (\(Int(pt.x)),\(Int(pt.y))) in '\(target.name)' is occluded by '\(occluder)'; refused to click into another window.",
-                hint: "Focus the target window first or omit --no-focus-fallback so agent-driver can transiently raise and restore focus."
+                "Continuous pointer stroke on unfocused window '\(target.name)' requires active focus to prevent dropped events, but allow_focus_fallback=false.",
+                hint: "Focus the target window first or omit --no-focus-fallback so agent-driver can transiently activate and restore focus."
             )
         }
 
-        let prevFrontPid = ax.frontmostPid()
         let focusSwitched = (prevFrontPid != target.pid)
-        if focusSwitched {
-            _ = ax.activateApp(pid: target.pid)
-        }
         if wid > 0 {
             let appEl = AXUIElementCreateApplication(target.pid)
             AXUIElementSetMessagingTimeout(appEl, 1.0)
             if let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement],
                let targetWin = wins.first(where: { ax.axWindowId(of: $0) == wid }) {
-                _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
                 _ = AXUIElementSetAttributeValue(targetWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+                _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
             }
+        }
+        if focusSwitched {
+            _ = ax.activateApp(pid: target.pid)
         }
         let deadline = Date().addingTimeInterval(0.8)
         while Date() < deadline {
-            if (try? evaluatePoints()) == nil { break }
-            Thread.sleep(forTimeInterval: 0.025)
+            let frontOk = !focusSwitched || (ax.frontmostPid() == target.pid)
+            let clearOk = (try? evaluatePoints()) == nil
+            if frontOk && clearOk { break }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if focusSwitched {
+            // Allow newly activated AppKit/Chromium window to settle responder chain before HID mouseDown.
+            Thread.sleep(forTimeInterval: 0.04)
         }
 
         func restoreFocusIfNeeded() -> Bool {
@@ -196,7 +232,7 @@ public final class DarwinInput {
             let restoreDeadline = Date().addingTimeInterval(0.6)
             while Date() < restoreDeadline {
                 if ax.frontmostPid() == prevPid { break }
-                Thread.sleep(forTimeInterval: 0.025)
+                Thread.sleep(forTimeInterval: 0.01)
             }
             return ax.frontmostPid() == prevPid
         }
@@ -294,6 +330,67 @@ public final class DarwinInput {
         return flags
     }
 
+    public struct StrokeSample: Equatable {
+        public let point: CGPoint
+        public let isCornerVertex: Bool
+
+        public init(point: CGPoint, isCornerVertex: Bool) {
+            self.point = point
+            self.isCornerVertex = isCornerVertex
+        }
+    }
+
+    /// Identifies interior waypoints with a sharp turning angle (> `angleThresholdDeg`) so 60Hz OS/browser
+    /// pointer-drag coalescers cannot merge an incoming corner with the outgoing rebound segment.
+    public static func cornerVertexIndices(in waypoints: [CGPoint], angleThresholdDeg: Double = 15.0) -> Set<Int> {
+        guard waypoints.count >= 3 else { return [] }
+        let cosThreshold = cos(angleThresholdDeg * .pi / 180.0)
+        var corners = Set<Int>()
+        for i in 1..<(waypoints.count - 1) {
+            let ax = waypoints[i].x - waypoints[i - 1].x
+            let ay = waypoints[i].y - waypoints[i - 1].y
+            let bx = waypoints[i + 1].x - waypoints[i].x
+            let by = waypoints[i + 1].y - waypoints[i].y
+            let la = hypot(ax, ay)
+            let lb = hypot(bx, by)
+            if la < 1e-6 || lb < 1e-6 { continue }
+            let cosAngle = (ax * bx + ay * by) / (la * lb)
+            if cosAngle < cosThreshold {
+                corners.insert(i)
+            }
+        }
+        return corners
+    }
+
+    /// Interpolates waypoints into ordered stroke samples while tagging sharp interior corner vertices.
+    public static func buildStrokeSamples(_ waypoints: [CGPoint], explicitSteps: Int?, maxTotalPoints: Int = 4000) -> [StrokeSample] {
+        guard waypoints.count >= 2 else {
+            return waypoints.map { StrokeSample(point: $0, isCornerVertex: false) }
+        }
+        let corners = cornerVertexIndices(in: waypoints)
+        let segCount = waypoints.count - 1
+        let maxPerSeg = max(1, min(explicitSteps != nil ? 50 : 24, maxTotalPoints / max(1, segCount)))
+        var out: [StrokeSample] = [StrokeSample(point: waypoints[0], isCornerVertex: false)]
+        for i in 0..<segCount {
+            let a = waypoints[i]
+            let b = waypoints[i + 1]
+            let steps: Int
+            if let explicit = explicitSteps {
+                steps = max(1, min(explicit, maxPerSeg))
+            } else {
+                let dist = hypot(b.x - a.x, b.y - a.y)
+                steps = max(1, min(maxPerSeg, Int((dist / 24.0).rounded(.up))))
+            }
+            for s in 1...steps {
+                let t = Double(s) / Double(steps)
+                let pt = (s == steps) ? b : CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                let isCorner = (s == steps) && corners.contains(i + 1)
+                out.append(StrokeSample(point: pt, isCornerVertex: isCorner))
+            }
+        }
+        return out
+    }
+
     public static func interpolatePolyline(_ waypoints: [CGPoint], stepsPerSegment: Int, maxTotalPoints: Int = 4000) -> [CGPoint] {
         guard waypoints.count >= 2 else { return waypoints }
         let segCount = waypoints.count - 1
@@ -314,24 +411,7 @@ public final class DarwinInput {
     /// Adaptive polyline interpolation: ~1 step per 24 pts (clamped 1..24) when `explicitSteps` is omitted,
     /// so sparse shapes draw smoothly without requiring `--steps` while dense curves keep 1:1 fidelity.
     public static func interpolatePolylineAdaptive(_ waypoints: [CGPoint], explicitSteps: Int?, maxTotalPoints: Int = 4000) -> [CGPoint] {
-        if let s = explicitSteps {
-            return interpolatePolyline(waypoints, stepsPerSegment: max(1, min(s, 50)), maxTotalPoints: maxTotalPoints)
-        }
-        guard waypoints.count >= 2 else { return waypoints }
-        let segCount = waypoints.count - 1
-        let maxPerSeg = max(1, min(24, maxTotalPoints / max(1, segCount)))
-        var out: [CGPoint] = [waypoints[0]]
-        for i in 0..<segCount {
-            let a = waypoints[i]
-            let b = waypoints[i + 1]
-            let dist = hypot(b.x - a.x, b.y - a.y)
-            let steps = max(1, min(maxPerSeg, Int((dist / 24.0).rounded(.up))))
-            for s in 1...steps {
-                let t = Double(s) / Double(steps)
-                out.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
-            }
-        }
-        return out
+        buildStrokeSamples(waypoints, explicitSteps: explicitSteps, maxTotalPoints: maxTotalPoints).map { $0.point }
     }
 
     private static func mouseEventTypes(for button: CGMouseButton) -> (down: CGEventType, drag: CGEventType, up: CGEventType) {
@@ -364,6 +444,9 @@ public final class DarwinInput {
                 throw DriverError(.config, "ui.input op=type requires 'text'.")
             }
             try ensureTargetWindowMain(target: target)
+            if shouldRouteKeyboardViaHidForSheet(target: target), allowFocusFallback {
+                return try typeViaHidForSheet(target: target, text: text, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle)
+            }
             return try postUnicodeToPid(pid: target.pid, text: text)
 
         case "paste":
@@ -380,6 +463,9 @@ public final class DarwinInput {
                 throw DriverError(.config, "ui.input op=\(op) requires 'keys'.")
             }
             try ensureTargetWindowMain(target: target)
+            if shouldRouteKeyboardViaHidForSheet(target: target), allowFocusFallback {
+                return try sendKeyComboViaHidForSheet(target: target, combo: keys, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle)
+            }
             return try sendKeyCombo(pid: target.pid, combo: keys)
 
         case "key_down", "key_up":
@@ -466,10 +552,12 @@ public final class DarwinInput {
             let durationMs = max(10, min((params["duration_ms"] as? NSNumber)?.intValue ?? 120, 30000))
             let p0 = try Self.resolveScreenPoint(x: x, y: y, coordSpace: coordSpace, windowBounds: winBounds)
             let p1 = try Self.resolveScreenPoint(x: x + dx, y: y + dy, coordSpace: coordSpace, windowBounds: winBounds)
-            let stroke = Self.interpolatePolyline([p0, p1], stepsPerSegment: steps)
+            let stroke = Self.interpolatePolyline([p0, p1], stepsPerSegment: steps).map {
+                Self.StrokeSample(point: $0, isCornerVertex: false)
+            }
             let focus = try performStroke(
                 target: target,
-                points: stroke,
+                samples: stroke,
                 guardPoints: [p0, p1],
                 button: button,
                 modifiers: modifiers,
@@ -509,12 +597,12 @@ public final class DarwinInput {
             let button = try Self.parseMouseButton(params["button"] as? String)
             let modifiers = try Self.parseModifiers(params["modifiers"] as? String)
             let explicitSteps = (params["steps"] as? NSNumber)?.intValue
-            let stroke = Self.interpolatePolylineAdaptive(waypoints, explicitSteps: explicitSteps)
+            let stroke = Self.buildStrokeSamples(waypoints, explicitSteps: explicitSteps)
             let defaultDur = max(120, min(5000, stroke.count * 8))
             let durationMs = max(10, min((params["duration_ms"] as? NSNumber)?.intValue ?? defaultDur, 30000))
             let focus = try performStroke(
                 target: target,
-                points: stroke,
+                samples: stroke,
                 guardPoints: waypoints,
                 button: button,
                 modifiers: modifiers,
@@ -533,7 +621,7 @@ public final class DarwinInput {
 
     private func performStroke(
         target: CanonicalTarget,
-        points: [CGPoint],
+        samples: [StrokeSample],
         guardPoints: [CGPoint],
         button: CGMouseButton,
         modifiers: CGEventFlags,
@@ -543,50 +631,73 @@ public final class DarwinInput {
         ignoreHumanIdle: Bool,
         cancelFlag: @escaping () -> Bool
     ) throws -> (focusSwitched: Bool, focusRestored: Bool) {
-        guard let first = points.first, points.count >= 2 else {
+        guard let first = samples.first?.point, samples.count >= 2 else {
             throw DriverError(.config, "Stroke requires at least 2 points.")
         }
         let evTypes = Self.mouseEventTypes(for: button)
-        let stepDelay = Double(durationMs) / 1000.0 / Double(max(1, points.count - 1))
+        let cornerCount = samples.reduce(0) { $0 + ($1.isCornerVertex ? 1 : 0) }
+        // Dwell one full 60Hz frame (~20ms) at sharp vertices so OS/Chromium drag coalescing preserves exact corners.
+        let cornerDwellSec = cornerCount > 0 ? min(0.020, 0.4 / Double(cornerCount)) : 0.0
+        let totalCornerDwellSec = Double(cornerCount) * cornerDwellSec
+        let moveBudgetSec = max(0.0, Double(durationMs) / 1000.0 - totalCornerDwellSec)
+        let stepDelay = moveBudgetSec / Double(max(1, samples.count - 1))
 
         return try withUnoccludedPoints(
             target: target,
             points: guardPoints,
             allowFocusFallback: allowFocusFallback,
             restoreFocus: restoreFocus,
-            ignoreHumanIdle: ignoreHumanIdle
+            ignoreHumanIdle: ignoreHumanIdle,
+            requireActiveFocus: true
         ) {
+            let src = CGEventSource(stateID: .hidSystemState)
+            let eventNum = Int64(Int32.random(in: 1...Int32.max))
             var lastPt = first
-            if let moveEv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: first, mouseButton: button) {
+            if let moveEv = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: first, mouseButton: button) {
                 moveEv.flags = modifiers
                 moveEv.post(tap: .cghidEventTap)
             }
+            Thread.sleep(forTimeInterval: 0.020)
+
             self.recordMouseDown(button)
             defer {
-                if let up = CGEvent(mouseEventSource: nil, mouseType: evTypes.up, mouseCursorPosition: lastPt, mouseButton: button) {
+                if let up = CGEvent(mouseEventSource: src, mouseType: evTypes.up, mouseCursorPosition: lastPt, mouseButton: button) {
                     up.flags = modifiers
+                    up.setIntegerValueField(.mouseEventClickState, value: 1)
+                    up.setIntegerValueField(.mouseEventNumber, value: eventNum)
                     up.post(tap: .cghidEventTap)
                 }
                 self.recordMouseUp(button)
+                // Flush mouseUp across WindowServer -> Chromium/AppKit compositor before restoring focus.
+                Thread.sleep(forTimeInterval: 0.050)
             }
-            if let down = CGEvent(mouseEventSource: nil, mouseType: evTypes.down, mouseCursorPosition: first, mouseButton: button) {
+            if let down = CGEvent(mouseEventSource: src, mouseType: evTypes.down, mouseCursorPosition: first, mouseButton: button) {
                 down.flags = modifiers
+                down.setIntegerValueField(.mouseEventClickState, value: 1)
+                down.setIntegerValueField(.mouseEventNumber, value: eventNum)
                 down.post(tap: .cghidEventTap)
             }
-            for pt in points.dropFirst() {
+            Thread.sleep(forTimeInterval: 0.020)
+
+            for sample in samples.dropFirst() {
                 if cancelFlag() {
                     throw DriverError(.actionFailed, "Pointer stroke cancelled by kill_switch or daemon shutdown.")
                 }
                 if stepDelay > 0 {
                     Thread.sleep(forTimeInterval: stepDelay)
                 }
-                lastPt = pt
-                if let drag = CGEvent(mouseEventSource: nil, mouseType: evTypes.drag, mouseCursorPosition: pt, mouseButton: button) {
+                lastPt = sample.point
+                if let drag = CGEvent(mouseEventSource: src, mouseType: evTypes.drag, mouseCursorPosition: sample.point, mouseButton: button) {
                     drag.flags = modifiers
+                    drag.setIntegerValueField(.mouseEventClickState, value: 1)
+                    drag.setIntegerValueField(.mouseEventNumber, value: eventNum)
                     drag.post(tap: .cghidEventTap)
                 }
+                if sample.isCornerVertex && cornerDwellSec > 0 {
+                    Thread.sleep(forTimeInterval: cornerDwellSec)
+                }
             }
-            Thread.sleep(forTimeInterval: 0.015)
+            Thread.sleep(forTimeInterval: 0.020)
         }
     }
 
@@ -637,9 +748,18 @@ public final class DarwinInput {
         return chunks
     }
 
+    /// Normalizes CRLF (`\r\n`) and bare CR (`\r`) into LF (`\n`) lines so embedded control chars
+    /// never truncate trailing Unicode characters inside AppKit's `keyDown:` handler.
+    public static func normalizedLines(_ text: String) -> [String] {
+        text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+    }
+
     private func postUnicodeToPid(pid: Int32, text: String) throws -> InputOutcome {
         let src = CGEventSource(stateID: .privateState)
-        let lines = text.components(separatedBy: "\n")
+        let lines = Self.normalizedLines(text)
         for (lineIdx, line) in lines.enumerated() {
             let chunks = Self.utf16Chunks(line, maxUnits: 20)
             for (chunkIdx, rawChunk) in chunks.enumerated() {
@@ -657,7 +777,9 @@ public final class DarwinInput {
                 if chunkIdx + 1 < chunks.count { Thread.sleep(forTimeInterval: 0.004) }
             }
             if lineIdx + 1 < lines.count {
+                if !chunks.isEmpty { Thread.sleep(forTimeInterval: 0.004) }
                 try postVirtualKeyToPid(pid: pid, keyCode: CGKeyCode(kVK_Return), flags: [])
+                Thread.sleep(forTimeInterval: 0.004)
             }
         }
         return InputOutcome(methodUsed: "post_to_pid", focusSwitched: false, focusRestored: false, clipboardRestored: false)
@@ -667,6 +789,9 @@ public final class DarwinInput {
         let targetPid = target.pid
         try enforceHumanIdleGuard(ignore: ignoreHumanIdle)
         let savedClipboard = try clipboardGuard.capture()
+
+        // Pre-verify & promote target window before activation so macOS activates directly onto the right window.
+        try ensureTargetWindowMain(target: target)
 
         let prevFrontPid = ax.frontmostPid()
         let needSwitch = (prevFrontPid != targetPid)
@@ -681,22 +806,13 @@ public final class DarwinInput {
             let deadline = Date().addingTimeInterval(1.0)
             while Date() < deadline {
                 if ax.frontmostPid() == targetPid { break }
-                Thread.sleep(forTimeInterval: 0.025)
+                Thread.sleep(forTimeInterval: 0.01)
             }
             focusSwitched = true
         }
 
         if ax.frontmostPid() != targetPid {
             throw DriverError(.humanOverride, "Target pid \(targetPid) did not hold frontmost focus prior to paste.", hint: "Retry when user is not switching windows.")
-        }
-
-        do {
-            try ensureTargetWindowMain(target: target)
-        } catch {
-            if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.frontmostPid() == targetPid {
-                _ = ax.activateApp(pid: prevPid)
-            }
-            throw error
         }
 
         // Re-verify frontmost focus right before mutating clipboard & posting global Cmd+V (closes TOCTOU window).
@@ -708,12 +824,13 @@ public final class DarwinInput {
             )
         }
 
+        let isChromiumOrElectron = DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: target.appPath, bundleId: target.bundleId)
         let writtenChangeCount = clipboardGuard.writeTemporaryText(text)
         var clipboardRestored = false
         do {
             if focusSwitched {
-                // Allow newly activated Chromium/Electron/AppKit renderers to claim first-responder before Cmd+V.
-                Thread.sleep(forTimeInterval: 0.06)
+                // Allow newly activated renderers to claim first-responder before Cmd+V.
+                Thread.sleep(forTimeInterval: isChromiumOrElectron ? 0.045 : 0.015)
             }
             guard ax.frontmostPid() == targetPid else {
                 throw DriverError(
@@ -722,9 +839,17 @@ public final class DarwinInput {
                     hint: "Retry when user is not switching windows."
                 )
             }
+            // Event-driven confirmation: arm AXObserver specifically on value/selection mutations before Cmd+V
+            // so clipboard restores promptly after NSPasteboard is consumed (ignoring unrelated focus/layout noise).
+            let pasteSettle = DarwinSettleSession(pid: targetPid, notifications: [kAXValueChangedNotification, "AXSelectedTextChanged"])
+            defer { pasteSettle?.cancel() }
             try postVirtualKeyToHid(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
-            // Wait long enough for multi-process Electron/Chromium renderers to read NSPasteboard before restoring.
-            Thread.sleep(forTimeInterval: focusSwitched ? 0.24 : 0.16)
+            let fallbackCapMs = isChromiumOrElectron ? (focusSwitched ? 220 : 160) : (focusSwitched ? 140 : 100)
+            if let settle = pasteSettle {
+                settle.wait(settleMs: fallbackCapMs, quietMs: 25, anchorAtWaitStart: true)
+            } else {
+                Thread.sleep(forTimeInterval: Double(fallbackCapMs) / 1000.0)
+            }
         } catch {
             _ = clipboardGuard.restore(savedClipboard, expectedChangeCount: writtenChangeCount)
             if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.frontmostPid() == targetPid {
@@ -740,7 +865,7 @@ public final class DarwinInput {
             let deadline = Date().addingTimeInterval(0.6)
             while Date() < deadline {
                 if ax.frontmostPid() == prevPid { break }
-                Thread.sleep(forTimeInterval: 0.025)
+                Thread.sleep(forTimeInterval: 0.01)
             }
             focusRestored = (ax.frontmostPid() == prevPid)
         }
@@ -753,6 +878,132 @@ public final class DarwinInput {
             clipboardRestored: clipboardRestored,
             clipboardWarning: warn
         )
+    }
+
+    /// Detects when the target window hosts an attached modal sheet (e.g. out-of-process XPC NSOpenPanel / NSSavePanel)
+    /// or when focus is owned by a remote XPC helper PID that ignores `CGEvent.postToPid(target.pid)`.
+    private func shouldRouteKeyboardViaHidForSheet(target: CanonicalTarget) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let appEl = AXUIElementCreateApplication(target.pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.4)
+
+        if let focusedEl = ax.elementAttr(appEl, kAXFocusedUIElementAttribute) {
+            var focPid: pid_t = 0
+            if AXUIElementGetPid(focusedEl, &focPid) == .success, focPid > 0, focPid != target.pid {
+                return true
+            }
+        }
+        guard let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] else { return false }
+        if let wid = target.windowId, wid > 0 {
+            if let exact = wins.first(where: { ax.axWindowId(of: $0) == wid }) {
+                return ax.hasAttachedSheetOrDialog(exact)
+            }
+            // If `wid` is itself the CGWindowID of an attached sheet, route via HID.
+            for w in wins where ax.attachedSheetWindowIds(for: w).contains(wid) {
+                return true
+            }
+            return false
+        }
+        return wins.first.map { ax.hasAttachedSheetOrDialog($0) } ?? false
+    }
+
+    private func withTransientAppFocus(
+        target: CanonicalTarget,
+        restoreFocus: Bool,
+        ignoreHumanIdle: Bool,
+        _ body: () throws -> Void
+    ) throws -> (focusSwitched: Bool, focusRestored: Bool) {
+        try enforceHumanIdleGuard(ignore: ignoreHumanIdle)
+        let prevFrontPid = ax.frontmostPid()
+        let focusSwitched = (prevFrontPid != target.pid)
+        if focusSwitched {
+            guard NSRunningApplication(processIdentifier: target.pid) != nil else {
+                throw DriverError(.targetNotFound, "Target pid \(target.pid) is no longer running.")
+            }
+            _ = ax.activateApp(pid: target.pid)
+            let deadline = Date().addingTimeInterval(0.8)
+            while Date() < deadline {
+                if ax.frontmostPid() == target.pid { break }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            if ax.frontmostPid() != target.pid {
+                throw DriverError(.humanOverride, "Target pid \(target.pid) did not hold frontmost focus for sheet input.", hint: "Retry when user is not switching windows.")
+            }
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+
+        func restoreIfNeeded() -> Bool {
+            guard restoreFocus, focusSwitched, let prevPid = prevFrontPid, prevPid != target.pid else { return false }
+            guard ax.frontmostPid() == target.pid else { return false }
+            _ = ax.activateApp(pid: prevPid)
+            let deadline = Date().addingTimeInterval(0.6)
+            while Date() < deadline {
+                if ax.frontmostPid() == prevPid { break }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            return ax.frontmostPid() == prevPid
+        }
+
+        do {
+            try body()
+        } catch {
+            _ = restoreIfNeeded()
+            throw error
+        }
+        let focusRestored = restoreIfNeeded()
+        return (focusSwitched, focusRestored)
+    }
+
+    private func typeViaHidForSheet(target: CanonicalTarget, text: String, restoreFocus: Bool, ignoreHumanIdle: Bool) throws -> InputOutcome {
+        let focus = try withTransientAppFocus(target: target, restoreFocus: restoreFocus, ignoreHumanIdle: ignoreHumanIdle) {
+            let src = CGEventSource(stateID: .privateState)
+            let lines = text.components(separatedBy: "\n")
+            for (lineIdx, line) in lines.enumerated() {
+                let chunks = Self.utf16Chunks(line, maxUnits: 20)
+                for (chunkIdx, rawChunk) in chunks.enumerated() {
+                    var chunk = rawChunk
+                    guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
+                          let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else {
+                        throw DriverError(.actionFailed, "Failed to construct HID CGEvent for sheet typing.")
+                    }
+                    down.flags = []
+                    up.flags = []
+                    down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                    up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+                    down.post(tap: .cghidEventTap)
+                    up.post(tap: .cghidEventTap)
+                    if chunkIdx + 1 < chunks.count { Thread.sleep(forTimeInterval: 0.006) }
+                }
+                if lineIdx + 1 < lines.count {
+                    try self.postVirtualKeyToHid(keyCode: CGKeyCode(kVK_Return), flags: [])
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        return InputOutcome(methodUsed: "hid_sheet_type", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
+    }
+
+    private func sendKeyComboViaHidForSheet(target: CanonicalTarget, combo: String, restoreFocus: Bool, ignoreHumanIdle: Bool) throws -> InputOutcome {
+        let tokens = combo.lowercased().split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }
+        var flags: CGEventFlags = []
+        var keyToken: String? = nil
+        for tok in tokens {
+            switch tok {
+            case "cmd", "command", "meta", "super": flags.insert(.maskCommand)
+            case "ctrl", "control": flags.insert(.maskControl)
+            case "opt", "option", "alt": flags.insert(.maskAlternate)
+            case "shift": flags.insert(.maskShift)
+            default: keyToken = tok
+            }
+        }
+        guard let k = keyToken, let keyCode = Self.keyCodeFor(k) else {
+            throw DriverError(.config, "Unsupported key token in '\(combo)'.")
+        }
+        let focus = try withTransientAppFocus(target: target, restoreFocus: restoreFocus, ignoreHumanIdle: ignoreHumanIdle) {
+            try self.postVirtualKeyToHid(keyCode: keyCode, flags: flags)
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        return InputOutcome(methodUsed: "hid_sheet_key", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
     }
 
     private func sendKeyCombo(pid: Int32, combo: String) throws -> InputOutcome {
@@ -782,6 +1033,17 @@ public final class DarwinInput {
             throw DriverError(.actionFailed, "Failed to construct key CGEvent.")
         }
         down.flags = flags; up.flags = flags
+        // Attach explicit Unicode control character for unmodified Return/Tab so background AppKit views
+        // and active IMEs deliver insertNewline:/insertTab: without dropping bare virtual-key events.
+        if flags.isEmpty {
+            var unicodeChar: UInt16? = nil
+            if keyCode == CGKeyCode(kVK_Return) { unicodeChar = 0x000D }
+            else if keyCode == CGKeyCode(kVK_Tab) { unicodeChar = 0x0009 }
+            if var u = unicodeChar {
+                down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u)
+                up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u)
+            }
+        }
         recordKeyDown(keyCode)
         down.postToPid(pid)
         Thread.sleep(forTimeInterval: 0.01)

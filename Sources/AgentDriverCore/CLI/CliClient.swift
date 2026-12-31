@@ -476,8 +476,8 @@ public final class CliClient {
             return fail(.config, "wait requires --app <name|bundle_id> or --pid <pid> (or --watch-file / --idle-ms / --until human_idle).", hint: "Run 'agent-driver wait --help' for usage.")
         }
         let timeoutMs = cliArgs.intValue("--timeout-ms") ?? 10000
-        let stallMs = cliArgs.intValue("--stall-ms") ?? 5000
-        var params: [String: Any] = ["until": until, "timeout_ms": timeoutMs, "stall_ms": stallMs]
+        var params: [String: Any] = ["until": until, "timeout_ms": timeoutMs]
+        if let stallMs = cliArgs.intValue("--stall-ms") { params["stall_ms"] = stallMs }
         if let idleMs = waitIdleMs { params["idle_ms"] = idleMs }
         if let target = target { params["target"] = target }
         if let wf = watchFile { params["watch_file"] = wf }
@@ -528,7 +528,7 @@ public final class CliClient {
         }
         if let spec = CommandSpec.byName["vision"] {
             let captureFlags: Set<String> = ["--format", "--out", "--max-dim"]
-            let ocrFlags: Set<String> = ["--lang", "--min-confidence", "--keep-image"]
+            let ocrFlags: Set<String> = ["--lang", "--min-confidence", "--keep-image", "--query", "--offset", "--max-blocks", "--max-chars"]
             let activeFlags = (action == "capture") ? captureFlags : ocrFlags
             do {
                 try cliArgs.validateFlags(
@@ -565,6 +565,10 @@ public final class CliClient {
                 params["languages"] = langs.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
             }
             if let conf = cliArgs.doubleValue("--min-confidence") { params["min_confidence"] = conf }
+            if let q = cliArgs.value("--query") { params["query"] = q }
+            if let off = cliArgs.intValue("--offset") { params["offset"] = off }
+            if let mb = cliArgs.intValue("--max-blocks") { params["max_blocks"] = mb }
+            if let mc = cliArgs.intValue("--max-chars") { params["max_chars"] = mc }
             cliArgs.attachCommonParams(&params)
             return invokeRpc("vision.ocr", params: params, timeoutMs: 45000)
         default:

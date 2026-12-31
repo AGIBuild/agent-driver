@@ -20,14 +20,14 @@
 
 | Scenario | Ver | Result | Steps (Budget) | Op Stdout | Disc Stdout | p50 ms | Judge (/8) | Notes |
 | --- | :---: | :---: | :---: | ---: | ---: | ---: | :---: | --- |
-| **S0** Preflight, Cold Start & TCC Survival | v1 | **PASS** | 3 (`<=4`) | 2,052 | 0 | 13.1 | 7/8 | doctor --help 写 Read-only 但实际自启 Daemon；路径含 \/ 转义 |
-| **S1** Background Semantic Loop & Split Close-Sheet | v1 | **FAIL** | 7 (`<=8`) +8 retry | 10,532 | 0 | 75.1 | 5/8 | 子命令 --help 全失效，Executor 改用 act set_value 绕过 post_to_pid 与 Save Sheet；menu target.window_id 过期 |
-| **S2** Fault Injection & Single-Step Self-Recovery | v1 | **PASS** | 6 (`<=6`) +1 retry | 6,641 | 0 | 44.1 | 7/8 | -32010/-32001/-32006 全过；stale_ref 文案与 rev/mode 不一致 |
-| **S3** Cross-App Clipboard & Focus Guard | v1 | **FAIL** | 7 (`<=7`) | 9,054 | 0 | 59.0 | 2/8 | paste 守卫通过；后台 menu File > Close 假成功未关窗；window --op close 弹 Sheet 报 -32011 (AXError -25204) |
-| **S4** Multi-Display & Electron Read-Only Probe | v1 | **FAIL** | 4 (`<=4`) | 10,199 | 0 | 44.3 | 6/8 | Grok Build 单次 snapshot 达 8,870 chars（> 8,200 阈值），耗时 909.6ms；adapter list 缺参数说明 |
-| **S5** kqueue File Wait & Idempotency Deduplication | v1 | **FAIL** | 5 (`<=5`) +6 td +26 retry | 4,652 | 0 | 65.2 | 5/8 | 功能本身 PASS（497ms 唤醒、幂等写 1 次），但缺 --help + 未知 flag/condition 静默吞错引发 26 轮盲猜；缺 replayed: true |
-| **S6** Phase 3 Opt-in Local Vision & Pre-TCC Path Security | v1 | **PASS** | 4 (`<=5`) | 6,518 | 0 | 22.8 | 7/8 | vision_ready: false 严格 fail-closed (-32004) + grant --with-vision 指引 |
-| **S7** Kill-Switch, Graceful Shutdown & Log Hygiene | v1 | **PASS** | 3 (`<=3`) | 268 | 0 | 17.1 | 8/8 | 急停与退场干净；state.json 停机后保留旧 daemonPid |
+| **S0** Preflight, Cold Start & TCC Survival | v1 | **PASS** | 3 (`<=4`) | 2,052 | 0 | 13.1 | 7/8 | doctor --help claimed Read-only but auto-started daemon; paths contained \/ escapes |
+| **S1** Background Semantic Loop & Split Close-Sheet | v1 | **FAIL** | 7 (`<=8`) +8 retry | 10,532 | 0 | 75.1 | 5/8 | Subcommand --help broken; Executor fell back to act set_value bypassing post_to_pid and Save sheet; stale menu target.window_id |
+| **S2** Fault Injection & Single-Step Self-Recovery | v1 | **PASS** | 6 (`<=6`) +1 retry | 6,641 | 0 | 44.1 | 7/8 | -32010/-32001/-32006 all passed; stale_ref message mismatched rev/mode |
+| **S3** Cross-App Clipboard & Focus Guard | v1 | **FAIL** | 7 (`<=7`) | 9,054 | 0 | 59.0 | 2/8 | Paste guard passed; background menu File > Close falsely succeeded without closing; window --op close sheet returned -32011 (AXError -25204) |
+| **S4** Multi-Display & Electron Read-Only Probe | v1 | **FAIL** | 4 (`<=4`) | 10,199 | 0 | 44.3 | 6/8 | Grok Build snapshot reached 8,870 chars (> 8,200 cap) in 909.6ms; adapter list lacked parameter docs |
+| **S5** kqueue File Wait & Idempotency Deduplication | v1 | **FAIL** | 5 (`<=5`) +6 td +26 retry | 4,652 | 0 | 65.2 | 5/8 | Core behavior PASS (497ms wake, single write), but missing --help and silent unknown-flag acceptance caused 26 blind retries; missing replayed: true |
+| **S6** Phase 3 Opt-in Local Vision & Pre-TCC Path Security | v1 | **PASS** | 4 (`<=5`) | 6,518 | 0 | 22.8 | 7/8 | vision_ready: false failed closed (-32004) with grant --with-vision hint |
+| **S7** Kill-Switch, Graceful Shutdown & Log Hygiene | v1 | **PASS** | 3 (`<=3`) | 268 | 0 | 17.1 | 8/8 | Clean kill-switch and shutdown; state.json retained old daemonPid after stop |
 
 ## 3. Highlights
 

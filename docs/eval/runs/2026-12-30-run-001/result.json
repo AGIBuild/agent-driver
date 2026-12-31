@@ -42,7 +42,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 13.1,
       "judge_score": 7,
-      "notes": "doctor --help 写 Read-only 但实际自启 Daemon；路径含 \\/ 转义"
+      "notes": "doctor --help claimed Read-only but auto-started daemon; paths contained \\/ escapes"
     },
     {
       "id": "S1",
@@ -57,7 +57,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 75.1,
       "judge_score": 5,
-      "notes": "子命令 --help 全失效，Executor 改用 act set_value 绕过 post_to_pid 与 Save Sheet；menu target.window_id 过期"
+      "notes": "Subcommand --help broken; Executor fell back to act set_value bypassing post_to_pid and Save sheet; stale menu target.window_id"
     },
     {
       "id": "S2",
@@ -72,7 +72,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 44.1,
       "judge_score": 7,
-      "notes": "-32010/-32001/-32006 全过；stale_ref 文案与 rev/mode 不一致"
+      "notes": "-32010/-32001/-32006 all passed; stale_ref message mismatched rev/mode"
     },
     {
       "id": "S3",
@@ -87,7 +87,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 59.0,
       "judge_score": 2,
-      "notes": "paste 守卫通过；后台 menu File > Close 假成功未关窗；window --op close 弹 Sheet 报 -32011 (AXError -25204)"
+      "notes": "Paste guard passed; background menu File > Close falsely succeeded without closing; window --op close sheet returned -32011 (AXError -25204)"
     },
     {
       "id": "S4",
@@ -102,7 +102,7 @@
       "max_single_snapshot_chars": 8870,
       "p50_ms": 44.3,
       "judge_score": 6,
-      "notes": "Grok Build 单次 snapshot 达 8,870 chars（> 8,200 阈值），耗时 909.6ms；adapter list 缺参数说明"
+      "notes": "Grok Build snapshot reached 8,870 chars (> 8,200 cap) in 909.6ms; adapter list lacked parameter docs"
     },
     {
       "id": "S5",
@@ -117,7 +117,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 65.2,
       "judge_score": 5,
-      "notes": "功能本身 PASS（497ms 唤醒、幂等写 1 次），但缺 --help + 未知 flag/condition 静默吞错引发 26 轮盲猜；缺 replayed: true"
+      "notes": "Core behavior PASS (497ms wake, single write), but missing --help and silent unknown-flag acceptance caused 26 blind retries; missing replayed: true"
     },
     {
       "id": "S6",
@@ -132,7 +132,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 22.8,
       "judge_score": 7,
-      "notes": "vision_ready: false 严格 fail-closed (-32004) + grant --with-vision 指引"
+      "notes": "vision_ready: false failed closed (-32004) with grant --with-vision hint"
     },
     {
       "id": "S7",
@@ -147,7 +147,7 @@
       "max_single_snapshot_chars": null,
       "p50_ms": 17.1,
       "judge_score": 8,
-      "notes": "急停与退场干净；state.json 停机后保留旧 daemonPid"
+      "notes": "Clean kill-switch and shutdown; state.json retained old daemonPid after stop"
     }
   ],
   "capability_events": [
