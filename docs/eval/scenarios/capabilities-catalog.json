@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "graduation_streak": 3,
+  "capabilities": [
+    {
+      "id": "CAP-CLI-HELP",
+      "title": "Subcommand Help & Compact Schema Discoverability",
+      "failure_pattern": "子命令 `--help` / `help <subcmd>` 失效，或紧凑 `agent-driver schema` 漏列内置适配器/错误码导致额外探索步数",
+      "mandatory_assertion": "所有子命令 `--help` 返回 `exit 0` 完整参数；`agent-driver schema` 在 `< 7 KB` 内同时暴露全部命令、错误码与内置适配器名",
+      "covered_by": ["S1", "S2", "S3", "S4", "S5"]
+    },
+    {
+      "id": "CAP-CLI-STRICT",
+      "title": "Strict CLI Flag, Enum, Numeric & Path Validation",
+      "failure_pattern": "未知参数、非法 `--until`/枚举/整数/非有限浮点（`nan`/`inf`）、`--value-file` 读取失败或 `vision --out` 路径遍历/符号链接逃逸未前置校验",
+      "mandatory_assertion": "未知 flag、非法枚举/整数/`nan`/`inf`、不可读 `--value-file` 及 `vision --out` 遍历/悬空符号链接必须毫秒级返回 `-32001 (config)`",
+      "covered_by": ["S5", "S6", "S9"]
+    },
+    {
+      "id": "CAP-CLOSE-SHEET",
+      "title": "Background Close, Confirmation Sheet & Multi-Window Close Detection",
+      "failure_pattern": "① 后台 `menu File > Close` 在 `AXEnabled=false` 时假成功；② `window --op close` 弹 Sheet 误报 `-25204`；③ `findAxWindow` 淡出竞态回退到同 App 另一窗口",
+      "mandatory_assertion": "① 禁用菜单项必报 `-32011`；② 脏文档关窗弹 Sheet 必返回 `close_status: \"sheet_opened\"` + 增量 Diff；③ 点 `Delete` 后必返回 `diff_status: \"window_closed\"`",
+      "covered_by": ["S1", "S3", "S5"]
+    },
+    {
+      "id": "CAP-SNAP-BUDGET",
+      "title": "Electron Snapshot Context Budget Compliance",
+      "failure_pattern": "Electron 富界面 `snapshot` 默认 `max_chars` 经 JSON 转义与信封膨胀后超出 `<= 8,200` chars 门禁",
+      "mandatory_assertion": "默认 `snapshot` 的 `stdout` 总字符数（含 JSON 转义）严格 `<= 8,200` chars 且含清晰截断页脚",
+      "covered_by": ["S4"]
+    },
+    {
+      "id": "CAP-TARGET-SYNC",
+      "title": "Post-Menu New Window Target Synchronization",
+      "failure_pattern": "`menu File > New` 响应的 `target.window_id` 偶发滞留在旧窗口 ID（阻塞 `AXPress` 期间旧窗事件提前满足 `quietMs`）",
+      "mandatory_assertion": "`menu File > New` 使用 `anchorAtWaitStart: true` 保证返回后完整静默期，`target.window_id` 稳定刷新为新窗口",
+      "covered_by": ["S1", "S3", "S5"]
+    },
+    {
+      "id": "CAP-CHROME-LABEL",
+      "title": "Window Chrome AXSubrole Semantic Labeling",
+      "failure_pattern": "窗口红绿灯按钮仅渲染 `@eN btn`，缺少 `AXSubrole` 语义标签（`close`/`minimize`/`fullscreen`/`zoom`）",
+      "mandatory_assertion": "`AXCloseButton` 等窗口控制按钮必须在语义树中带明确语义标签",
+      "covered_by": ["S1", "S3", "S4"]
+    },
+    {
+      "id": "CAP-OCCLUSION-LAYER",
+      "title": "Normal-Layer Window Occlusion Accuracy",
+      "failure_pattern": "`computeOcclusion` 未过滤 `layer != 0` 系统浮层，导致 Display 1 全部窗口被 `Dock` 误判 `occlusion_ratio: 1`",
+      "mandatory_assertion": "`computeOcclusion` 仅计入 `kCGWindowLayer == 0` 常规窗口，主屏顶部窗口 `occlusion_ratio == 0`",
+      "covered_by": ["S1", "S4", "S6"]
+    },
+    {
+      "id": "CAP-PASTE-LATENCY",
+      "title": "Background Daemon Focus Activation & Paste Latency",
+      "failure_pattern": "后台 GCD 线程无条件调用 `NSRunningApplication.activate` 触发 ~1005ms AppKit 主线程协同激活超时，拖慢 `paste` 至 2.7s",
+      "mandatory_assertion": "`activateApp` 优先走线程安全 `kAXFrontmostAttribute`，`input --op paste --return-diff` 稳态耗时 `< 800ms` 且剪贴板全 UTI 与焦点双还原",
+      "covered_by": ["S3"]
+    },
+    {
+      "id": "CAP-SECURITY-BOUNDARIES",
+      "title": "HID Bounds Guard, Atomic kqueue & Symlink-Safe Vision Paths",
+      "failure_pattern": "越界 `click_xy` 绕过宿主自控保护、悬空符号链接逃逸 `/tmp`、`kqueue` 漏检原子保存 `NOTE_DELETE`、并发同 key 幂等竞态",
+      "mandatory_assertion": "越界坐标/悬空符号链接/非有限浮点均 fail-closed `-32001`，`kqueue` 原子保存 `< 1500ms` 唤醒，同 key 并发请求返 `-32008`",
+      "covered_by": ["S5", "S6", "S9"]
+    }
+  ]
+}

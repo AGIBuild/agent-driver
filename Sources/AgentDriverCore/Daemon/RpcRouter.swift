@@ -45,7 +45,7 @@ public final class RpcRouter {
     private let lanes: LaneScheduler
     private let idempotency: IdempotencyCache
     private let logger: DaemonLogger
-    private weak var lifecycle: DaemonLifecycleDelegate?
+    public weak var lifecycle: DaemonLifecycleDelegate?
     private var routes: [String: Route] = [:]
 
     public init(
@@ -105,28 +105,42 @@ public final class RpcRouter {
                 )
             }
 
-            // Middleware 2: 60s idempotency lookup for mutating methods
+            // Middleware 2: 60s idempotency lookup + atomic in-flight reservation for mutating methods
             let mutating = route.isMutating(ctx)
             let idemKey = (params["idempotency_key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let fingerprint = (mutating && !(idemKey ?? "").isEmpty)
                 ? JsonCodec.serialize(["m": method, "p": params])
                 : ""
+            var reservedIdemKey: String? = nil
             if mutating, let key = idemKey, !key.isEmpty {
-                if let cached = try idempotency.lookup(key: key, fingerprint: fingerprint) {
+                switch try idempotency.lookupOrReserve(key: key, fingerprint: fingerprint) {
+                case .hit(let cached):
+                    var replayed = cached
+                    replayed["replayed"] = true
                     let durMs = Int(Date().timeIntervalSince(start) * 1000)
                     logger.log(reqId: reqIdStr, method: method, targetPid: ctx.targetPid, windowId: ctx.targetWindowId, durMs: durMs, exitCode: 0, errorClass: nil)
-                    return (["jsonrpc": "2.0", "id": reqId, "result": cached], false)
+                    return (["jsonrpc": "2.0", "id": reqId, "result": replayed], false)
+                case .reserved:
+                    reservedIdemKey = key
+                }
+            }
+            defer {
+                if let key = reservedIdemKey {
+                    idempotency.release(key: key)
                 }
             }
 
             let result = try route.handler(ctx)
 
-            if mutating, let key = idemKey, !key.isEmpty {
+            if let key = reservedIdemKey {
                 idempotency.put(key: key, fingerprint: fingerprint, response: result)
+                reservedIdemKey = nil
             }
 
             let durMs = Int(Date().timeIntervalSince(start) * 1000)
-            logger.log(reqId: reqIdStr, method: method, targetPid: ctx.targetPid, windowId: ctx.targetWindowId, durMs: durMs, exitCode: 0, errorClass: nil)
+            if method != "system.ping" {
+                logger.log(reqId: reqIdStr, method: method, targetPid: ctx.targetPid, windowId: ctx.targetWindowId, durMs: durMs, exitCode: 0, errorClass: nil)
+            }
             return (["jsonrpc": "2.0", "id": reqId, "result": result], method == "system.shutdown")
         } catch let derr as DriverError {
             let durMs = Int(Date().timeIntervalSince(start) * 1000)
@@ -165,7 +179,7 @@ public final class RpcRouter {
         }
 
         register("system.shutdown", isControl: true) { ctx in
-            ["ok": true, "shutting_down": true, "reason": (ctx.params["reason"] as? String) ?? "manual"]
+            ["ok": true, "shutting_down": true, "daemon_pid": Int(getpid()), "reason": (ctx.params["reason"] as? String) ?? "manual"]
         }
 
         // Phase 1: OS & UI Primitives
@@ -176,7 +190,7 @@ public final class RpcRouter {
         }
 
         register("os.app", isMutating: true) { [unowned self] ctx in
-            let op = (ctx.params["op"] as? String) ?? ""
+            let op = ((ctx.params["op"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let force = (ctx.params["force"] as? Bool) ?? false
             if op != "launch" {
                 let resolved = try self.driver.resolveApp(ctx.targetQuery)
@@ -193,7 +207,7 @@ public final class RpcRouter {
         }
 
         register("os.window_op", isMutating: true) { [unowned self] ctx in
-            let op = (ctx.params["op"] as? String) ?? ""
+            let op = ((ctx.params["op"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let force = (ctx.params["force"] as? Bool) ?? false
             let rect = RectDTO.fromDict(ctx.params["rect"] as? [String: Any])
             let (resolved, winInfo) = try self.driver.resolveWindow(ctx.targetQuery)
@@ -201,19 +215,56 @@ public final class RpcRouter {
             ctx.targetWindowId = winInfo.windowId
             try self.driver.assertNotSelfControl(target: resolved, peerPid: ctx.peerPid, guards: ctx.guards)
 
-            let exec: () throws -> (result: [String: Any], invalidatedWindowId: Int?) = {
-                try self.driver.windowOp(target: ctx.targetQuery, op: op, rect: rect, force: force, guards: ctx.guards)
+            // Maintain canonical lock order: focusClipboardLane -> windowQueue
+            let runWindowOp: () throws -> ([String: Any], Int?) = {
+                try self.lanes.withWindowQueue(pid: resolved.pid, windowId: winInfo.windowId) {
+                    var (res, invWid) = try self.driver.windowOp(target: ctx.targetQuery, op: op, rect: rect, force: force, guards: ctx.guards)
+                    if let wid = invWid {
+                        if op == "close" {
+                            self.snapshots.removeWindow(pid: resolved.pid, windowId: wid)
+                        } else {
+                            self.snapshots.invalidateWindow(pid: resolved.pid, windowId: wid)
+                        }
+                    }
+                    if op == "close", (res["close_status"] as? String) == "sheet_opened" {
+                        let sheetTarget = TargetQuery(pid: resolved.pid, windowId: winInfo.windowId)
+                        let prevRev = self.snapshots.currentRev(pid: resolved.pid, windowId: winInfo.windowId)
+                        if let raw = try? self.driver.captureRawTree(
+                            target: sheetTarget, scope: "window", scopeHandle: nil, offset: 0,
+                            visitBudget: 12000, maxDepth: 64, includeBounds: false, keepA11y: ctx.guards.keepA11y
+                        ) {
+                            let snap = self.snapshots.render(
+                                capture: raw,
+                                wantDiff: prevRev > 0,
+                                baseRev: prevRev > 0 ? prevRev : nil,
+                                scoped: false,
+                                query: nil,
+                                maxNodes: 250,
+                                maxChars: 6800,
+                                maxValChars: 120,
+                                includeBounds: false
+                            )
+                            res["target"] = raw.target.toDict()
+                            for (k, v) in snap.toDict() { res[k] = v }
+                        }
+                    }
+                    return (res, (op == "close") ? invWid : nil)
+                }
             }
-            let (res, invWid) = (op == "focus" || op == "raise") ? try self.lanes.withFocusClipboardLane(exec) : try exec()
-            if let wid = invWid {
-                self.snapshots.invalidateWindow(pid: resolved.pid, windowId: wid)
+            let (res, closedWid) = (op == "focus" || op == "raise")
+                ? try self.lanes.withFocusClipboardLane(runWindowOp)
+                : try runWindowOp()
+            if let wid = closedWid {
+                self.lanes.removeWindow(pid: resolved.pid, windowId: wid)
             }
             self.lifecycle?.persistState()
             return res
         }
 
         register("ui.snapshot") { [unowned self] ctx in try self.handleSnapshot(ctx) }
-        register("ui.act", isMutating: true) { [unowned self] ctx in try self.handleAct(ctx) }
+        register("ui.act", mutatingPredicate: { ctx in
+            ((ctx.params["op"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "read"
+        }) { [unowned self] ctx in try self.handleAct(ctx) }
         register("ui.menu", isMutating: true) { [unowned self] ctx in try self.handleMenu(ctx) }
         register("ui.input", isMutating: true) { [unowned self] ctx in try self.handleInput(ctx) }
         register("ui.wait") { [unowned self] ctx in try self.handleWait(ctx) }
@@ -250,7 +301,7 @@ public final class RpcRouter {
         let maxNodes = (ctx.params["max_nodes"] as? NSNumber)?.intValue ?? 250
         let visitBudget = (ctx.params["visit_budget"] as? NSNumber)?.intValue ?? 12000
         let maxDepth = (ctx.params["max_depth"] as? NSNumber)?.intValue ?? 64
-        let maxChars = (ctx.params["max_chars"] as? NSNumber)?.intValue ?? 8000
+        let maxChars = (ctx.params["max_chars"] as? NSNumber)?.intValue ?? 6800
         let maxValChars = (ctx.params["max_val_chars"] as? NSNumber)?.intValue ?? 120
         let includeBounds = (ctx.params["include_bounds"] as? Bool) ?? false
 
@@ -294,16 +345,37 @@ public final class RpcRouter {
         let (resolved, winInfo) = try driver.resolveWindow(ctx.targetQuery)
         ctx.targetPid = resolved.pid
         ctx.targetWindowId = winInfo.windowId
-        try driver.assertNotSelfControl(target: resolved, peerPid: ctx.peerPid, guards: ctx.guards)
 
         guard let rev = (ctx.params["rev"] as? NSNumber)?.intValue,
               let ref = ctx.params["ref"] as? String,
-              let op = ctx.params["op"] as? String else {
+              let rawOp = ctx.params["op"] as? String else {
             throw DriverError(.config, "ui.act requires 'rev', 'ref', and 'op'.", data: ["field_violations": [["field": "rev|ref|op", "reason": "required"]]])
         }
+        let op = rawOp.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if op == "read" {
+            return try self.lanes.withWindowQueue(pid: resolved.pid, windowId: winInfo.windowId) {
+                let entry = try self.resolveRefOrAttachFreshDiff(
+                    targetQuery: ctx.targetQuery, pid: resolved.pid, windowId: winInfo.windowId, rev: rev, ref: ref, guards: ctx.guards
+                )
+                guard let handle = entry.handle else {
+                    throw DriverError(.staleRef, "Ref \(ref) has no live platform handle.")
+                }
+                var nodeDict = try self.driver.readSemanticNode(target: resolved, handle: handle, expectedRole: entry.shortRole)
+                nodeDict["ok"] = true
+                nodeDict["op"] = "read"
+                nodeDict["ref"] = ref
+                nodeDict["rev"] = rev
+                nodeDict["target"] = resolved.toDict()
+                return nodeDict
+            }
+        }
+
+        try driver.assertNotSelfControl(target: resolved, peerPid: ctx.peerPid, guards: ctx.guards)
+
         let value = ctx.params["value"] as? String
         let returnDiff = (ctx.params["return_diff"] as? Bool) ?? true
-        let settleMs = (ctx.params["settle_ms"] as? NSNumber)?.intValue ?? 250
+        let settleMs = (ctx.params["settle_ms"] as? NSNumber)?.intValue ?? 200
         let needsFocusLane = (op == "click" || op == "double_click" || op == "right_click")
 
         let performAct: () throws -> [String: Any] = {
@@ -314,6 +386,11 @@ public final class RpcRouter {
                 guard let handle = entry.handle else {
                     throw DriverError(.staleRef, "Ref \(ref) has no live platform handle.")
                 }
+                let settleSession: PostActionSettleSession? = (returnDiff && settleMs > 0)
+                    ? self.driver.beginPostActionSettle(target: resolved)
+                    : nil
+                defer { settleSession?.cancel() }
+
                 _ = try self.driver.performSemanticAction(
                     target: resolved,
                     handle: handle,
@@ -323,9 +400,15 @@ public final class RpcRouter {
                     value: value,
                     guards: ctx.guards
                 )
-                return self.buildPostMutationResponse(
-                    resolved: resolved, targetQ: ctx.targetQuery, baseRev: rev, returnDiff: returnDiff, settleMs: settleMs, guards: ctx.guards, extra: ["ref": ref, "op": op]
+                let actedTargetQ = TargetQuery(pid: resolved.pid, windowId: resolved.windowId)
+                let resp = self.buildPostMutationResponse(
+                    resolved: resolved, targetQ: actedTargetQ, baseRev: rev, returnDiff: returnDiff, settleMs: settleMs, settleSession: settleSession, guards: ctx.guards, extra: ["ref": ref, "op": op]
                 )
+                if (resp["diff_status"] as? String) == "window_closed" {
+                    self.snapshots.removeWindow(pid: resolved.pid, windowId: winInfo.windowId)
+                    self.lanes.removeWindow(pid: resolved.pid, windowId: winInfo.windowId)
+                }
+                return resp
             }
         }
         return needsFocusLane ? try lanes.withFocusClipboardLane(performAct) : try performAct()
@@ -347,9 +430,14 @@ public final class RpcRouter {
         let baseRev = wid > 0 ? snapshots.currentRev(pid: resolved.pid, windowId: wid) : 0
 
         return try lanes.withWindowQueue(pid: resolved.pid, windowId: wid) {
+            let settleSession: PostActionSettleSession? = (returnDiff && settleMs > 0)
+                ? self.driver.beginPostActionSettle(target: resolved)
+                : nil
+            defer { settleSession?.cancel() }
+
             let invoked = try self.driver.invokeMenuBar(target: resolved, path: path)
             return self.buildPostMutationResponse(
-                resolved: resolved, targetQ: ctx.targetQuery, baseRev: baseRev > 0 ? baseRev : nil, returnDiff: returnDiff, settleMs: settleMs, guards: ctx.guards, extra: ["invoked_menu": invoked]
+                resolved: resolved, targetQ: ctx.targetQuery, baseRev: baseRev > 0 ? baseRev : nil, returnDiff: returnDiff, settleMs: settleMs, quietMs: 120, anchorAtWaitStart: true, settleSession: settleSession, guards: ctx.guards, extra: ["invoked_menu": invoked]
             )
         }
     }
@@ -360,32 +448,121 @@ public final class RpcRouter {
         ctx.targetWindowId = winInfo.windowId
         try driver.assertNotSelfControl(target: resolved, peerPid: ctx.peerPid, guards: ctx.guards)
 
-        guard let op = ctx.params["op"] as? String, !op.isEmpty else {
+        guard let rawOp = ctx.params["op"] as? String, !rawOp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw DriverError(.config, "ui.input requires 'op'.", data: ["field_violations": [["field": "op", "reason": "required"]]])
         }
+        let op = rawOp.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if op == "release_all" {
             driver.releaseAllHeld()
             return ["ok": true, "target": resolved.toDict(), "op": op, "released": true]
         }
-        let outcome = try lanes.withFocusClipboardLane {
-            try self.driver.performInput(target: resolved, op: op, params: ctx.params, guards: ctx.guards)
+        let returnDiff = (ctx.params["return_diff"] as? Bool) ?? false
+        let settleMs = (ctx.params["settle_ms"] as? NSNumber)?.intValue ?? 200
+
+        // Maintain canonical lock order: focusClipboardLane -> windowQueue.
+        // Arm AXObserver inside locks right before performInput so queued waits cannot taint or expire settle.
+        let (resp, windowClosed): ([String: Any], Bool) = try lanes.withFocusClipboardLane {
+            try self.lanes.withWindowQueue(pid: resolved.pid, windowId: winInfo.windowId) {
+                let settleSession: PostActionSettleSession? = (returnDiff && settleMs > 0)
+                    ? self.driver.beginPostActionSettle(target: resolved)
+                    : nil
+                defer { settleSession?.cancel() }
+
+                let baseRev = self.snapshots.currentRev(pid: resolved.pid, windowId: winInfo.windowId)
+                let outcome = try self.driver.performInput(target: resolved, op: op, params: ctx.params, guards: ctx.guards)
+                if returnDiff {
+                    let actedTargetQ = TargetQuery(pid: resolved.pid, windowId: resolved.windowId)
+                    var extra = outcome.toDict()
+                    extra["op"] = op
+                    var out = self.buildPostMutationResponse(
+                        resolved: resolved,
+                        targetQ: actedTargetQ,
+                        baseRev: baseRev > 0 ? baseRev : nil,
+                        returnDiff: true,
+                        settleMs: settleMs,
+                        settleSession: settleSession,
+                        guards: ctx.guards,
+                        extra: extra
+                    )
+                    let closed = (out["diff_status"] as? String) == "window_closed"
+                    if closed {
+                        self.snapshots.removeWindow(pid: resolved.pid, windowId: winInfo.windowId)
+                    }
+                    let nonEmptyText = !((ctx.params["text"] as? String) ?? "").isEmpty
+                    if (op == "type" || op == "paste"),
+                       nonEmptyText,
+                       (out["diff_status"] as? String) == "ok",
+                       (out["mode"] as? String) == "diff",
+                       (out["changed_count"] as? Int) == 0 {
+                        out["no_change_detected"] = true
+                        out["warning"] = "No Accessibility tree change was observed after '\(op)' (changed: 0)."
+                        out["hint"] = "Background post_to_pid may be ignored when no editable control is focused or by unfocused non-AppKit windows. Focus an editable @eN ref with 'act --op focus', or retry with 'input --op paste' or 'act --op set_value'."
+                    }
+                    return (out, closed)
+                }
+                var out = outcome.toDict()
+                out["ok"] = true
+                out["target"] = resolved.toDict()
+                out["op"] = op
+                return (out, false)
+            }
         }
-        var out = outcome.toDict()
-        out["ok"] = true
-        out["target"] = resolved.toDict()
-        out["op"] = op
-        return out
+        if windowClosed {
+            lanes.removeWindow(pid: resolved.pid, windowId: winInfo.windowId)
+        }
+        return resp
     }
 
     private func handleWait(_ ctx: RpcRequestContext) throws -> [String: Any] {
+        let rawUntil = ((ctx.params["until"] as? String) ?? "ax_change").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let until: String
+        switch rawUntil {
+        case "ax_change", "ax_changed": until = "ax_change"
+        case "idle": until = "idle"
+        case "text", "text_appears": until = "text"
+        case "file_change", "file_changed": until = "file_change"
+        default:
+            throw DriverError(
+                .config,
+                "Unsupported wait --until condition '\(rawUntil)'.",
+                hint: "Valid --until values: ax_change, idle, text (requires --text), file_change (requires --watch-file <path>)."
+            )
+        }
+
+        let watchFile = (ctx.params["watch_file"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let textNeedle = ctx.params["text"] as? String
+        if until == "file_change" && (watchFile ?? "").isEmpty {
+            throw DriverError(
+                .config,
+                "wait --until file_change requires --watch-file <path>.",
+                hint: "Example: agent-driver wait --until file_change --watch-file /tmp/watch.txt"
+            )
+        }
+        if until == "text" && (textNeedle ?? "").isEmpty {
+            throw DriverError(
+                .config,
+                "wait --until text requires --text <substring>.",
+                hint: "Example: agent-driver wait --app TextEdit --until text --text \"Done\""
+            )
+        }
+
+        let timeoutMs = (ctx.params["timeout_ms"] as? NSNumber)?.intValue ?? 10000
+        let stallMs = (ctx.params["stall_ms"] as? NSNumber)?.intValue ?? 5000
+        let hasTarget = (ctx.params["target"] != nil)
+
+        if until == "file_change" && !hasTarget {
+            let synthetic = CanonicalTarget(bundleId: "", name: "", appPath: "", pid: 0)
+            let waitRes = try driver.waitForEvent(
+                target: synthetic, until: until, timeoutMs: timeoutMs, stallMs: stallMs, watchFile: watchFile, textNeedle: textNeedle, cancelFlag: ctx.isCancelled
+            )
+            var out = waitRes.toDict()
+            out["ok"] = true
+            return out
+        }
+
         let (resolved, winInfo) = try driver.resolveWindow(ctx.targetQuery)
         ctx.targetPid = resolved.pid
         ctx.targetWindowId = winInfo.windowId
-        let until = (ctx.params["until"] as? String) ?? "ax_change"
-        let timeoutMs = (ctx.params["timeout_ms"] as? NSNumber)?.intValue ?? 10000
-        let stallMs = (ctx.params["stall_ms"] as? NSNumber)?.intValue ?? 5000
-        let watchFile = ctx.params["watch_file"] as? String
-        let textNeedle = ctx.params["text"] as? String
 
         let waitRes = try driver.waitForEvent(
             target: resolved, until: until, timeoutMs: timeoutMs, stallMs: stallMs, watchFile: watchFile, textNeedle: textNeedle, cancelFlag: ctx.isCancelled
@@ -420,8 +597,9 @@ public final class RpcRouter {
     }
 
     private func handleVisionCapture(_ ctx: RpcRequestContext) throws -> [String: Any] {
-        let format = ((ctx.params["format"] as? String) ?? "png").lowercased()
+        let format = try VisionValidation.normalizeFormat((ctx.params["format"] as? String) ?? "png")
         let outPath = ctx.params["output_path"] as? String
+        _ = try VisionValidation.validateOutputPath(outPath, format: format, createCapturesDir: false)
         let maxDim = (ctx.params["max_dim"] as? NSNumber)?.intValue ?? 2048
         let (target, capture) = try driver.captureWindow(target: ctx.targetQuery, format: format, outputPath: outPath, maxDimension: maxDim)
         ctx.targetPid = target.pid
@@ -436,6 +614,7 @@ public final class RpcRouter {
         let langs = (ctx.params["languages"] as? [String]) ?? ["en-US", "zh-Hans"]
         let keepImage = (ctx.params["keep_image"] as? Bool) ?? false
         let minConf = (ctx.params["min_confidence"] as? NSNumber)?.doubleValue ?? 0.35
+        try VisionValidation.validateMinConfidence(minConf)
         let (target, ocr) = try driver.ocrWindow(target: ctx.targetQuery, languages: langs, keepImage: keepImage, minConfidence: minConf)
         ctx.targetPid = target.pid
         ctx.targetWindowId = target.windowId
@@ -462,13 +641,15 @@ public final class RpcRouter {
             ) {
                 let diffOut = snapshots.render(
                     capture: freshRaw, wantDiff: true, baseRev: rev, scoped: false, query: nil,
-                    maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+                    maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: false
                 )
                 var d = stale.data
                 d["rev"] = diffOut.rev
                 d["base_rev"] = rev
+                d["mode"] = diffOut.mode
                 d["tree"] = diffOut.tree
-                throw DriverError(.staleRef, stale.message, hint: "Use updated @eN refs from rev \(diffOut.rev) diff and retry.", data: d)
+                let msg = "Ref \(ref) is stale (requested rev \(rev); refreshed to rev \(diffOut.rev))."
+                throw DriverError(.staleRef, msg, hint: "Use updated @eN refs from rev \(diffOut.rev) (\(diffOut.mode)) and retry.", data: d)
             }
             throw stale
         }
@@ -480,6 +661,9 @@ public final class RpcRouter {
         baseRev: Int?,
         returnDiff: Bool,
         settleMs: Int,
+        quietMs: Int = 40,
+        anchorAtWaitStart: Bool = false,
+        settleSession: PostActionSettleSession? = nil,
         guards: GuardContext,
         extra: [String: Any]
     ) -> [String: Any] {
@@ -491,7 +675,13 @@ public final class RpcRouter {
             return out
         }
 
-        driver.waitPostActionSettle(target: resolved, settleMs: settleMs)
+        if settleMs > 0 {
+            if let session = settleSession {
+                session.wait(settleMs: settleMs, quietMs: quietMs, anchorAtWaitStart: anchorAtWaitStart)
+            } else {
+                driver.waitPostActionSettle(target: resolved, settleMs: settleMs)
+            }
+        }
 
         do {
             let raw = try driver.captureRawTree(
@@ -500,8 +690,9 @@ public final class RpcRouter {
             )
             let snap = snapshots.render(
                 capture: raw, wantDiff: baseRev != nil, baseRev: baseRev, scoped: false, query: nil,
-                maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+                maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: false
             )
+            out["target"] = raw.target.toDict()
             out["diff_status"] = "ok"
             for (k, v) in snap.toDict() { out[k] = v }
         } catch let derr as DriverError where derr.errorClass == .targetNotFound {

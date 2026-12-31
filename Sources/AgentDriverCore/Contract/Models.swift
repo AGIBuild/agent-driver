@@ -11,7 +11,7 @@ public enum ExitCode: Int32, Equatable {
 }
 
 /// Canonical machine-branchable error classes and stable JSON-RPC 2.0 codes (-32001..-32017).
-public enum ErrorClass: String, Equatable {
+public enum ErrorClass: String, Equatable, CaseIterable {
     case config = "config"
     case targetNotFound = "target_not_found"
     case ambiguous = "ambiguous"
@@ -283,7 +283,7 @@ public struct WindowInfo {
             "minimized": minimized,
             "hidden": hidden,
             "maximized": maximized,
-            "occlusion_ratio": (occlusionRatio * 100.0).rounded() / 100.0,
+            "occlusion_ratio": NSDecimalNumber(mantissa: UInt64(max(0, Int((occlusionRatio * 100.0).rounded()))), exponent: -2, isNegative: false),
             "bounds": bounds.toDict(),
             "display_id": displayId
         ]
@@ -470,19 +470,28 @@ public struct AdapterDescriptor {
     public let name: String
     public let summary: String
     public let isMutating: Bool
+    public let requiresTarget: Bool
+    public let usage: String?
 
-    public init(name: String, summary: String, isMutating: Bool) {
+    public init(name: String, summary: String, isMutating: Bool, requiresTarget: Bool = false, usage: String? = nil) {
         self.name = name
         self.summary = summary
         self.isMutating = isMutating
+        self.requiresTarget = requiresTarget
+        self.usage = usage
     }
 
     public func toDict() -> [String: Any] {
-        [
+        var out: [String: Any] = [
             "name": name,
             "summary": summary,
-            "is_mutating": isMutating
+            "is_mutating": isMutating,
+            "requires_target": requiresTarget
         ]
+        if let usage = usage, !usage.isEmpty {
+            out["usage"] = usage
+        }
+        return out
     }
 }
 
@@ -538,7 +547,7 @@ public struct OcrBlock {
         [
             "ref": ref,
             "text": text,
-            "confidence": (confidence * 1000.0).rounded() / 1000.0,
+            "confidence": NSDecimalNumber(mantissa: UInt64(max(0, Int((confidence * 1000.0).rounded()))), exponent: -3, isNegative: false),
             "rect": windowRect.toDict(),
             "click_xy": ["x": screenCenterX, "y": screenCenterY]
         ]
@@ -575,7 +584,7 @@ public struct OcrResult {
 
 public enum JsonCodec {
     public static func serialize(_ obj: Any, pretty: Bool = false) -> String {
-        var opts: JSONSerialization.WritingOptions = [.sortedKeys]
+        var opts: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
         if pretty { opts.insert(.prettyPrinted) }
         guard JSONSerialization.isValidJSONObject(obj),
               let data = try? JSONSerialization.data(withJSONObject: obj, options: opts),

@@ -15,15 +15,31 @@ public final class DarwinDriver: PlatformDriver {
         #endif
     }
 
-    private let sessionGuard = DarwinSessionGuard()
-    private let ax = DarwinAXHelpers()
-    private let waiter = DarwinEventWaiter()
-    private lazy var input = DarwinInput(sessionGuard: sessionGuard, ax: ax)
-    private lazy var appWindows = DarwinAppWindowService(ax: ax, input: input)
-    private lazy var adapters = DarwinAdapterRegistry(ax: ax, appWindows: appWindows, sessionGuard: sessionGuard)
-    private lazy var vision = DarwinVisionService(appWindows: appWindows)
+    private let sessionGuard: DarwinSessionGuard
+    private let ax: DarwinAXHelpers
+    private let waiter: DarwinEventWaiter
+    private let input: DarwinInput
+    private let appWindows: DarwinAppWindowService
+    private let adapters: DarwinAdapterRegistry
+    private let vision: DarwinVisionService
 
-    public init() {}
+    public init() {
+        let sg = DarwinSessionGuard()
+        let axHelper = DarwinAXHelpers()
+        let eventWaiter = DarwinEventWaiter()
+        let inputService = DarwinInput(sessionGuard: sg, ax: axHelper)
+        let appWindowService = DarwinAppWindowService(ax: axHelper, input: inputService)
+        let adapterRegistry = DarwinAdapterRegistry(ax: axHelper, appWindows: appWindowService, sessionGuard: sg)
+        let visionService = DarwinVisionService(appWindows: appWindowService)
+
+        self.sessionGuard = sg
+        self.ax = axHelper
+        self.waiter = eventWaiter
+        self.input = inputService
+        self.appWindows = appWindowService
+        self.adapters = adapterRegistry
+        self.vision = visionService
+    }
 
     // MARK: - SessionGuardPort
 
@@ -82,6 +98,7 @@ public final class DarwinDriver: PlatformDriver {
     public func exportSelfEnabledA11yPids() -> [Int32] { ax.exportSelfEnabledPids() }
     public func importSelfEnabledA11yPids(_ pids: [Int32]) { ax.importSelfEnabledPids(pids) }
     public func restoreSelfEnabledA11y(reason: String) { ax.restoreSelfEnabledA11y(reason: reason) }
+    public func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession? { waiter.beginPostActionSettle(target: target) }
     public func waitPostActionSettle(target: CanonicalTarget, settleMs: Int) { waiter.waitPostActionSettle(target: target, settleMs: settleMs) }
 
     public func captureRawTree(
@@ -98,19 +115,25 @@ public final class DarwinDriver: PlatformDriver {
         let (resolved, winInfo) = try appWindows.resolveWindow(target)
         let appEl = AXUIElementCreateApplication(resolved.pid)
         AXUIElementSetMessagingTimeout(appEl, 1.0)
-        ax.ensureEnhancedA11yIfNeeded(pid: resolved.pid, appEl: appEl, bundleId: resolved.bundleId)
+        ax.ensureEnhancedA11yIfNeeded(
+            pid: resolved.pid,
+            appEl: appEl,
+            bundleId: resolved.bundleId,
+            appPath: resolved.appPath,
+            keepA11y: keepA11y
+        )
 
         let rootEl: AXUIElement
         if let sh = scopeHandle {
             rootEl = sh as! AXUIElement
         } else if scope == "menubar" {
-            guard let mb = ax.copyAttr(appEl, kAXMenuBarAttribute) else {
+            guard let mb = ax.elementAttr(appEl, kAXMenuBarAttribute) else {
                 throw DriverError(.targetNotFound, "App '\(resolved.name)' has no accessible AXMenuBar.")
             }
-            rootEl = mb as! AXUIElement
+            rootEl = mb
         } else if scope == "focused" {
-            if let foc = ax.copyAttr(appEl, kAXFocusedUIElementAttribute) {
-                rootEl = foc as! AXUIElement
+            if let foc = ax.elementAttr(appEl, kAXFocusedUIElementAttribute) {
+                rootEl = foc
             } else if let win = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
                 rootEl = win
             } else {
@@ -128,7 +151,7 @@ public final class DarwinDriver: PlatformDriver {
             ? CanonicalTarget(bundleId: resolved.bundleId, name: resolved.name, appPath: resolved.appPath, pid: resolved.pid, windowId: resolved.windowId, windowTitle: axTitle)
             : resolved
 
-        return ax.captureSemanticTree(
+        var capture = ax.captureSemanticTree(
             rootEl: rootEl,
             target: effectiveTarget,
             windowState: winInfo.state,
@@ -137,6 +160,22 @@ public final class DarwinDriver: PlatformDriver {
             maxDepth: maxDepth,
             includeBounds: includeBounds
         )
+        // Generic lazy Electron/Chromium/CEF fallback: if initial full-window capture looks AX-blind,
+        // try enabling AXManualAccessibility/AXEnhancedUserInterface once and re-capture.
+        if scope == "window", scopeHandle == nil, capture.visitedNodes <= 7,
+           ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y),
+           let refreshedWin = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
+            capture = ax.captureSemanticTree(
+                rootEl: refreshedWin,
+                target: effectiveTarget,
+                windowState: winInfo.state,
+                offset: offset,
+                visitBudget: visitBudget,
+                maxDepth: maxDepth,
+                includeBounds: includeBounds
+            )
+        }
+        return capture
     }
 
     public func performSemanticAction(
@@ -166,8 +205,28 @@ public final class DarwinDriver: PlatformDriver {
 
         switch op {
         case "press", "toggle", "select":
+            let hadSheetBefore: Bool = {
+                guard let wid = target.windowId,
+                      let preWin = appWindows.findAxWindow(pid: target.pid, windowId: wid) else {
+                    return false
+                }
+                return ax.hasAttachedSheetOrDialog(preWin)
+            }()
             let rc = AXUIElementPerformAction(el, kAXPressAction as CFString)
-            guard rc == .success else { throw DriverError(.actionFailed, "AXPress failed (AXError \(rc.rawValue)).", hint: "Try --op click if this control ignores AXPress.") }
+            if rc != .success {
+                // Pressing close/action buttons that dismiss a window or open a *new* modal sheet can return -25204.
+                if rc == .cannotComplete, let wid = target.windowId {
+                    if !appWindows.isWindowPresent(pid: target.pid, windowId: wid) {
+                        return true
+                    }
+                    if !hadSheetBefore,
+                       let liveWin = appWindows.findAxWindow(pid: target.pid, windowId: wid),
+                       ax.hasAttachedSheetOrDialog(liveWin) {
+                        return true
+                    }
+                }
+                throw DriverError(.actionFailed, "AXPress failed (AXError \(rc.rawValue)).", hint: "Try --op click if this control ignores AXPress, or run 'snapshot' to check for a newly opened dialog.")
+            }
             return true
         case "focus":
             let rc = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -194,28 +253,82 @@ public final class DarwinDriver: PlatformDriver {
             let rc = AXUIElementPerformAction(el, kAXShowMenuAction as CFString)
             guard rc == .success else { throw DriverError(.actionFailed, "AXShowMenu failed (AXError \(rc.rawValue)).") }
             return true
+        case "scroll_to_visible":
+            let rc = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
+            guard rc == .success else {
+                throw DriverError(.actionFailed, "AXScrollToVisible failed (AXError \(rc.rawValue)).", hint: "Try 'input --op scroll_xy' if this control does not implement AXScrollToVisible.")
+            }
+            return true
         case "click", "double_click", "right_click":
             guard let rect = ax.frame(of: el), rect.w > 0, rect.h > 0 else {
                 throw DriverError(.actionFailed, "Element has no valid screen frame for click.")
             }
-            try input.enforceHumanIdleGuard(ignore: guards.ignoreHumanIdle)
             let center = CGPoint(x: Double(rect.x) + Double(rect.w) / 2.0, y: Double(rect.y) + Double(rect.h) / 2.0)
-            try input.clickPoint(center, button: (op == "right_click") ? .right : .left, clickCount: (op == "double_click") ? 2 : 1)
+            _ = try input.withUnoccludedPoint(
+                target: target,
+                point: center,
+                allowFocusFallback: true,
+                restoreFocus: true,
+                ignoreHumanIdle: guards.ignoreHumanIdle
+            ) {
+                try self.input.clickPoint(center, button: (op == "right_click") ? .right : .left, clickCount: (op == "double_click") ? 2 : 1)
+            }
             return true
         default:
             throw DriverError(.config, "Unsupported ui.act op '\(op)'.")
         }
     }
 
+    public func readSemanticNode(
+        target: CanonicalTarget,
+        handle: AnyObject,
+        expectedRole: String
+    ) throws -> [String: Any] {
+        try requireAxTrust()
+        let el = handle as! AXUIElement
+        AXUIElementSetMessagingTimeout(el, 1.0)
+        guard let liveRole = ax.liveShortRole(of: el) else {
+            throw DriverError(.staleRef, "Target element is no longer valid in the Accessibility tree.")
+        }
+        if !expectedRole.isEmpty && liveRole != expectedRole {
+            throw DriverError(
+                .staleRef,
+                "Target element role changed from '\(expectedRole)' to '\(liveRole)'; refusing stale read.",
+                hint: "Capture a fresh snapshot and retry with updated @eN ref."
+            )
+        }
+        let axRole = ax.stringAttr(el, kAXRoleAttribute) ?? "AXUnknown"
+        let subrole = ax.stringAttr(el, kAXSubroleAttribute) ?? ""
+        let isSecure = (subrole == "AXSecureTextField" || axRole == "AXSecureTextField")
+        let title = DarwinAXHelpers.cleanLabel(ax.stringAttr(el, kAXTitleAttribute))
+        let desc = DarwinAXHelpers.cleanLabel(ax.stringAttr(el, kAXDescriptionAttribute))
+        let value: String = isSecure ? "[REDACTED]" : (ax.stringAttr(el, kAXValueAttribute) ?? "")
+        var out: [String: Any] = [
+            "role": liveRole,
+            "ax_role": axRole,
+            "title": title,
+            "description": desc,
+            "value": value,
+            "value_length": isSecure ? 0 : value.count,
+            "redacted": isSecure,
+            "enabled": ax.boolAttr(el, kAXEnabledAttribute) ?? true,
+            "focused": ax.boolAttr(el, kAXFocusedAttribute) ?? false
+        ]
+        if let rect = ax.frame(of: el) {
+            out["bounds"] = rect.toDict()
+        }
+        return out
+    }
+
     public func invokeMenuBar(target: CanonicalTarget, path: [String]) throws -> String {
         try requireAxTrust()
         let appEl = AXUIElementCreateApplication(target.pid)
         AXUIElementSetMessagingTimeout(appEl, 1.0)
-        guard let mbRef = ax.copyAttr(appEl, kAXMenuBarAttribute) else {
+        guard let mb = ax.elementAttr(appEl, kAXMenuBarAttribute) else {
             throw DriverError(.targetNotFound, "App '\(target.name)' does not expose an AXMenuBar.")
         }
 
-        var current = mbRef as! AXUIElement
+        var current = mb
         var matchedPath: [String] = []
         for (idx, rawSeg) in path.enumerated() {
             let normNeedle = normalizeMenuTitle(rawSeg)
@@ -227,6 +340,14 @@ public final class DarwinDriver: PlatformDriver {
             let actualTitle = ax.stringAttr(matched, kAXTitleAttribute) ?? rawSeg
             matchedPath.append(actualTitle)
             if idx == path.count - 1 {
+                if ax.boolAttr(matched, kAXEnabledAttribute) == false {
+                    let fullPath = matchedPath.joined(separator: " > ")
+                    throw DriverError(
+                        .actionFailed,
+                        "Menu item '\(fullPath)' is currently disabled (AXEnabled=false).",
+                        hint: "Window-scoped menu items (such as File > Close) are often disabled while the app is in the background. Use 'agent-driver window --app \"\(target.name)\" --op close' or focus the window first."
+                    )
+                }
                 let rc = AXUIElementPerformAction(matched, kAXPressAction as CFString)
                 guard rc == .success else { throw DriverError(.actionFailed, "Failed to press menu item '\(actualTitle)' (AXError \(rc.rawValue)).") }
                 return matchedPath.joined(separator: " > ")

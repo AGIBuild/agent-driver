@@ -11,10 +11,17 @@ final class MockPlatformDriver: PlatformDriver {
     var screenLocked = false
     var selfControlPid: Int32 = 9999
     var closeWindowOnAction = false
+    var closeOpensSheet = false
+    var menuCreatesNewWindowId: Int? = nil
     var roleChangedOnAction = false
     var performActionCalls = 0
+    var beginSettleCalls = 0
+    var waitSettleCalls = 0
+    var cancelSettleCalls = 0
+    var lastSettleAnchorAtWaitStart: Bool? = nil
     var lastAdapterCall: (name: String, args: [String: Any])?
     var treeNodes: [SemanticNode]
+    private var menuInvoked = false
 
     let canonicalTarget = CanonicalTarget(
         bundleId: "com.example.mockapp",
@@ -93,18 +100,34 @@ final class MockPlatformDriver: PlatformDriver {
     }
 
     func windowOp(target: TargetQuery, op: String, rect: RectDTO?, force: Bool, guards: GuardContext) throws -> (result: [String: Any], invalidatedWindowId: Int?) {
-        (["ok": true, "op": op, "window_id": canonicalTarget.windowId!], op == "close" ? canonicalTarget.windowId : nil)
+        if op == "close" && closeOpensSheet {
+            return (["ok": true, "op": op, "close_status": "sheet_opened", "target": canonicalTarget.toDict()], nil)
+        }
+        return (["ok": true, "op": op, "window_id": canonicalTarget.windowId!], op == "close" ? canonicalTarget.windowId : nil)
     }
 
     func captureRawTree(target: TargetQuery, scope: String, scopeHandle: AnyObject?, offset: Int, visitBudget: Int, maxDepth: Int, includeBounds: Bool, keepA11y: Bool) throws -> RawTreeCapture {
         if closeWindowOnAction && performActionCalls > 0 {
             throw DriverError(.targetNotFound, "Window closed after action.")
         }
+        let activeTarget: CanonicalTarget
+        if menuInvoked, let newWid = menuCreatesNewWindowId {
+            activeTarget = CanonicalTarget(
+                bundleId: canonicalTarget.bundleId,
+                name: canonicalTarget.name,
+                appPath: canonicalTarget.appPath,
+                pid: canonicalTarget.pid,
+                windowId: newWid,
+                windowTitle: "Untitled 2"
+            )
+        } else {
+            activeTarget = canonicalTarget
+        }
         let root = SemanticNode(
-            stableKey: "win:main", rawRole: "AXWindow", shortRole: "win", label: "Main Window",
+            stableKey: "win:main", rawRole: "AXWindow", shortRole: "win", label: activeTarget.windowTitle ?? "Main Window",
             bounds: RectDTO(x: 0, y: 0, w: 800, h: 600), isContainer: true, children: treeNodes
         )
-        return RawTreeCapture(target: canonicalTarget, windowState: "normal", root: root, visitedNodes: treeNodes.count + 1, truncatedByBudget: false)
+        return RawTreeCapture(target: activeTarget, windowState: "normal", root: root, visitedNodes: treeNodes.count + 1, truncatedByBudget: false)
     }
 
     func performSemanticAction(target: CanonicalTarget, handle: AnyObject, expectedRole: String, expectedLabel: String, op: String, value: String?, guards: GuardContext) throws -> Bool {
@@ -115,8 +138,45 @@ final class MockPlatformDriver: PlatformDriver {
         return true
     }
 
+    func readSemanticNode(target: CanonicalTarget, handle: AnyObject, expectedRole: String) throws -> [String: Any] {
+        let longText = String(repeating: "long-content-", count: 30)
+        return [
+            "role": expectedRole,
+            "ax_role": "AXTextArea",
+            "title": "Body",
+            "description": "",
+            "value": longText,
+            "value_length": longText.count,
+            "redacted": false,
+            "enabled": true,
+            "focused": true
+        ]
+    }
+
     func invokeMenuBar(target: CanonicalTarget, path: [String]) throws -> String {
-        path.joined(separator: " > ")
+        menuInvoked = true
+        return path.joined(separator: " > ")
+    }
+
+    final class MockSettleSession: PostActionSettleSession {
+        private unowned let driver: MockPlatformDriver
+        private var cancelled = false
+        init(driver: MockPlatformDriver) { self.driver = driver }
+        func wait(settleMs: Int, quietMs: Int, anchorAtWaitStart: Bool) {
+            driver.waitSettleCalls += 1
+            driver.lastSettleAnchorAtWaitStart = anchorAtWaitStart
+        }
+        func cancel() {
+            if !cancelled {
+                cancelled = true
+                driver.cancelSettleCalls += 1
+            }
+        }
+    }
+
+    func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession? {
+        beginSettleCalls += 1
+        return MockSettleSession(driver: self)
     }
 
     func waitPostActionSettle(target: CanonicalTarget, settleMs: Int) {}

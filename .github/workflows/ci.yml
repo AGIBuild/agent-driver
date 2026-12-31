@@ -32,3 +32,8 @@ jobs:
 
       - name: Shell script syntax check
         run: bash -n scripts/build-macos.sh scripts/install.sh
+
+      - name: Evaluator tests and data validation
+        run: |
+          python3 -m unittest discover -s tools/evaluator/tests
+          python3 tools/evaluator/evaluator.py validate

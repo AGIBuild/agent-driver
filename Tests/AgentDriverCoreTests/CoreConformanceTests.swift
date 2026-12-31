@@ -65,6 +65,14 @@ final class CoreConformanceTests: XCTestCase {
 
         let oversized = Data(repeating: 0x41, count: BuildInfo.maxFrameBytes + 1)
         XCTAssertThrowsError(try RpcFraming.writeFrame(fd: fds[0], payload: oversized))
+
+        // Non-finite numbers (NaN / Inf) must throw DriverError(.config), never SIGABRT Foundation
+        XCTAssertThrowsError(try RpcFraming.writeJson(fd: fds[0], dict: ["min_confidence": Double.nan])) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .config)
+        }
+        XCTAssertThrowsError(try RpcFraming.writeJson(fd: fds[0], dict: ["min_confidence": Double.infinity])) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .config)
+        }
     }
 
     func testCliArgsNegativeRectAndSubcommandParsing() throws {
@@ -83,6 +91,29 @@ final class CoreConformanceTests: XCTestCase {
 
     func testIdempotencyCacheReplayAndConflict() throws {
         let cache = IdempotencyCache()
+        // Atomic in-flight reservation blocks concurrent duplicate retries with .busy (-32008)
+        if case .reserved = try cache.lookupOrReserve(key: "k-live", fingerprint: "fp-live") {
+        } else {
+            XCTFail("Expected .reserved")
+        }
+        XCTAssertThrowsError(try cache.lookupOrReserve(key: "k-live", fingerprint: "fp-live")) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .busy)
+        }
+        XCTAssertThrowsError(try cache.lookupOrReserve(key: "k-live", fingerprint: "fp-other")) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .config)
+        }
+        cache.release(key: "k-live")
+        if case .reserved = try cache.lookupOrReserve(key: "k-live", fingerprint: "fp-live") {
+        } else {
+            XCTFail("Expected .reserved after release")
+        }
+        cache.put(key: "k-live", fingerprint: "fp-live", response: ["ok": true])
+        if case .hit(let res) = try cache.lookupOrReserve(key: "k-live", fingerprint: "fp-live") {
+            XCTAssertEqual(res["ok"] as? Bool, true)
+        } else {
+            XCTFail("Expected .hit after put")
+        }
+
         cache.put(key: "k1", fingerprint: "fp-a", response: ["ok": true])
         let hit = try cache.lookup(key: "k1", fingerprint: "fp-a")
         XCTAssertEqual(hit?["ok"] as? Bool, true)
@@ -164,9 +195,11 @@ final class CoreConformanceTests: XCTestCase {
         XCTAssertEqual(actRes?["diff_status"] as? String, "window_closed")
         XCTAssertEqual(driver.performActionCalls, 1)
 
-        // Idempotent replay must NOT call performSemanticAction a second time
+        // Idempotent replay must NOT call performSemanticAction a second time and must set replayed=true
         let (replay, _) = router.handle(reqId: "a2", method: "ui.act", params: actParams, peerPid: 1)
-        XCTAssertEqual((replay["result"] as? [String: Any])?["action_ok"] as? Bool, true)
+        let replayRes = replay["result"] as? [String: Any]
+        XCTAssertEqual(replayRes?["action_ok"] as? Bool, true)
+        XCTAssertEqual(replayRes?["replayed"] as? Bool, true)
         XCTAssertEqual(driver.performActionCalls, 1)
     }
 
@@ -197,6 +230,350 @@ final class CoreConformanceTests: XCTestCase {
         XCTAssertEqual(err?["code"] as? Int, ErrorClass.staleRef.rpcCode)
         XCTAssertNotNil(data?["tree"], "stale_ref revision mismatch must attach auto-diff tree payload")
         XCTAssertEqual(data?["rev"] as? Int, 3)
+        XCTAssertTrue((err?["message"] as? String)?.contains("refreshed to rev 3") == true)
+    }
+
+    func testCliSubcommandHelpAndStrictFlagValidation() throws {
+        let driver = MockPlatformDriver()
+        for args in [
+            ["agent-driver", "input", "--help"],
+            ["agent-driver", "wait", "--help"],
+            ["agent-driver", "windows", "--help"],
+            ["agent-driver", "act", "-h"],
+            ["agent-driver", "help", "wait"]
+        ] {
+            XCTAssertEqual(CliClient(args: args, driver: driver).run(), ExitCode.ok.rawValue, "Expected exit 0 for \(args)")
+        }
+
+        XCTAssertFalse(CliArgs(raw: ["agent-driver", "input", "--app", "TextEdit", "--op", "type", "--text", "--help"]).hasHelpFlag)
+
+        let badWait = CliArgs(raw: ["agent-driver", "wait", "--until", "file_change", "--watch", "/tmp/a.txt"])
+        XCTAssertThrowsError(try badWait.validateFlags(subcmd: "wait", valueFlags: ["--until", "--watch-file"], includeTarget: true)) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .config)
+        }
+
+        let goodArgs = CliArgs(raw: ["agent-driver", "input", "--app", "TextEdit", "--op", "click_xy", "--x", "-100", "--y", "-50"])
+        XCTAssertNoThrow(try goodArgs.validateFlags(subcmd: "input", valueFlags: ["--op", "--x", "--y"], includeTarget: true))
+
+        let json = JsonCodec.serialize(["path": "/Users/test/AgentDriver.app"])
+        XCTAssertTrue(json.contains("/Users/test/AgentDriver.app"))
+        XCTAssertFalse(json.contains("\\/"))
+    }
+
+    func testRouterWaitValidationAndFileOnlyMode() {
+        let driver = MockPlatformDriver()
+        let router = makeRouter(driver)
+
+        let (badCond, _) = router.handle(reqId: "w1", method: "ui.wait", params: [
+            "target": ["app": "MockApp"], "until": "invalid_probe"
+        ], peerPid: 1)
+        XCTAssertEqual((badCond["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
+
+        let (missingFile, _) = router.handle(reqId: "w2", method: "ui.wait", params: [
+            "until": "file_change"
+        ], peerPid: 1)
+        XCTAssertEqual((missingFile["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
+
+        let (fileOnly, _) = router.handle(reqId: "w3", method: "ui.wait", params: [
+            "until": "file_change", "watch_file": "/tmp/agent-driver-test.txt"
+        ], peerPid: 1)
+        XCTAssertEqual((fileOnly["result"] as? [String: Any])?["matched"] as? Bool, true)
+    }
+
+    func testRouterMenuUpdatesTargetWindowAndWindowCloseSheetAttachesTree() {
+        let driver = MockPlatformDriver()
+        driver.menuCreatesNewWindowId = 2002
+        driver.closeOpensSheet = true
+        let router = makeRouter(driver)
+
+        let (menuResp, _) = router.handle(reqId: "m1", method: "ui.menu", params: [
+            "target": ["app": "MockApp"], "path": ["File", "New"], "settle_ms": 50
+        ], peerPid: 1)
+        let menuTarget = (menuResp["result"] as? [String: Any])?["target"] as? [String: Any]
+        XCTAssertEqual(menuTarget?["window_id"] as? Int, 2002)
+        XCTAssertEqual(driver.lastSettleAnchorAtWaitStart, true, "ui.menu settle must anchor quiet debounce at waitStart")
+
+        let (closeResp, _) = router.handle(reqId: "c1", method: "os.window_op", params: [
+            "target": ["app": "MockApp"], "op": "close"
+        ], peerPid: 1)
+        let closeRes = closeResp["result"] as? [String: Any]
+        XCTAssertEqual(closeRes?["close_status"] as? String, "sheet_opened")
+        XCTAssertNotNil(closeRes?["tree"])
+        XCTAssertNotNil(closeRes?["rev"])
+    }
+
+    func testCommandSpecSchemaAndLeadingFlagPositional() {
+        let driver = MockPlatformDriver()
+        XCTAssertEqual(CliClient(args: ["agent-driver", "schema"], driver: driver).run(), ExitCode.ok.rawValue)
+        XCTAssertEqual(CliClient(args: ["agent-driver", "schema", "wait"], driver: driver).run(), ExitCode.ok.rawValue)
+        XCTAssertNotNil(CommandSpec.byName["schema"])
+        XCTAssertNotNil(CommandSpec.byName["act"]?.renderHelp().contains("scroll_to_visible"))
+
+        // Compact full schema deduplicates shared target/guard options and includes error_codes
+        let fullSchema = CommandSpec.fullSchemaDict()
+        let serialized = JsonCodec.serialize(fullSchema)
+        XCTAssertLessThan(serialized.count, 7000, "Full schema must stay compact (<7KB), got \(serialized.count)")
+        XCTAssertTrue(serialized.contains("workspace.summary"), "Full schema must advertise built-in adapters for 1-step discovery")
+        XCTAssertTrue(serialized.contains("ide.probe"))
+        let groups = fullSchema["shared_option_groups"] as? [String: Any]
+        XCTAssertNotNil(groups?["target"])
+        XCTAssertNotNil(groups?["guard"])
+        let errorCodes = fullSchema["error_codes"] as? [String: String]
+        XCTAssertEqual(errorCodes?["-32001"], "config")
+        XCTAssertEqual(errorCodes?["-32010"], "stale_ref")
+
+        let commands = fullSchema["commands"] as? [[String: Any]] ?? []
+        let waitSummary = commands.first(where: { ($0["name"] as? String) == "wait" })
+        XCTAssertEqual(waitSummary?["inherits"] as? [String], ["target", "guard"])
+        let waitSummaryOpts = waitSummary?["options"] as? [String: Any] ?? [:]
+        XCTAssertNil(waitSummaryOpts["--app"], "Full schema must not duplicate --app inside each command")
+        XCTAssertNotNil(waitSummaryOpts["--until"] as? [String], "Enum options must expose allowed values")
+
+        // Single-command schema stays self-contained with shared options expanded
+        let expandedWait = CommandSpec.byName["wait"]!.toSchemaDict(expandShared: true)
+        let expandedFlags = (expandedWait["options"] as? [[String: Any]] ?? []).compactMap { $0["flag"] as? String }
+        XCTAssertTrue(expandedFlags.contains("--app"))
+        XCTAssertTrue(expandedFlags.contains("--idempotency-key"))
+
+        // Leading value flags must not confuse positional(0)
+        let leadingFlag = CliArgs(raw: ["agent-driver", "--app", "TextEdit", "snapshot", "--diff"])
+        XCTAssertEqual(leadingFlag.positional(0), "snapshot")
+    }
+
+    func testCliStrictEnumIntAndValueFileValidation() throws {
+        let driver = MockPlatformDriver()
+        // Invalid enum value fails client-side with -32001 (exit 1)
+        XCTAssertEqual(CliClient(args: ["agent-driver", "input", "--app", "MockApp", "--op", "teleport"], driver: driver).run(), ExitCode.error.rawValue)
+        XCTAssertEqual(CliClient(args: ["agent-driver", "wait", "--app", "MockApp", "--until", "moon_phase"], driver: driver).run(), ExitCode.error.rawValue)
+        // Invalid integer & non-finite double fail client-side with -32001 (exit 1) without crashing
+        XCTAssertEqual(CliClient(args: ["agent-driver", "act", "--app", "MockApp", "--rev", "not-an-int", "--ref", "@e1", "--op", "press"], driver: driver).run(), ExitCode.error.rawValue)
+        XCTAssertEqual(CliClient(args: ["agent-driver", "windows", "--app", "MockApp", "--window-id", "abc"], driver: driver).run(), ExitCode.error.rawValue)
+        XCTAssertEqual(CliClient(args: ["agent-driver", "vision", "ocr", "--app", "MockApp", "--min-confidence", "nan"], driver: driver).run(), ExitCode.error.rawValue)
+        XCTAssertEqual(CliClient(args: ["agent-driver", "vision", "ocr", "--app", "MockApp", "--min-confidence", "inf"], driver: driver).run(), ExitCode.error.rawValue)
+        // Cross-action vision / adapter flags fail fast instead of being silently ignored
+        XCTAssertEqual(CliClient(args: ["agent-driver", "vision", "ocr", "--app", "MockApp", "--out", "/tmp/a.png"], driver: driver).run(), ExitCode.error.rawValue)
+        XCTAssertEqual(CliClient(args: ["agent-driver", "vision", "capture", "--app", "MockApp", "--lang", "en-US"], driver: driver).run(), ExitCode.error.rawValue)
+        XCTAssertEqual(CliClient(args: ["agent-driver", "adapter", "list", "--name", "workspace.summary"], driver: driver).run(), ExitCode.error.rawValue)
+        // -h after --path must show help instead of being consumed as a menu segment
+        XCTAssertTrue(CliArgs(raw: ["agent-driver", "menu", "--path", "File", "-h"]).hasHelpFlag)
+        // Legacy wait --until alias accepted by CommandSpec validation
+        let waitSpec = CommandSpec.byName["wait"]!
+        let aliasArgs = CliArgs(raw: ["agent-driver", "wait", "--until", "file_changed", "--watch-file", "/tmp/a.txt"])
+        XCTAssertNoThrow(try aliasArgs.validateFlags(
+            subcmd: "wait",
+            valueFlags: waitSpec.valueFlags,
+            boolFlags: waitSpec.boolFlags,
+            intFlags: waitSpec.intFlags,
+            doubleFlags: waitSpec.doubleFlags,
+            enumRules: waitSpec.enumRules,
+            includeTarget: waitSpec.includeTarget,
+            includeCommon: waitSpec.includeCommon
+        ))
+        // Unreadable --value-file throws config error rather than silently returning nil
+        let missingFileArgs = CliArgs(raw: ["agent-driver", "input", "--app", "MockApp", "--op", "type", "--value-file", "/tmp/nonexistent-agent-driver-file-xyz.txt"])
+        XCTAssertThrowsError(try missingFileArgs.resolveValueArg()) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .config)
+        }
+        // hasHelpFlag ignores -h/--help when passed as the value of any declared value flag
+        XCTAssertFalse(CliArgs(raw: ["agent-driver", "wait", "--watch-file", "--help"]).hasHelpFlag)
+        XCTAssertFalse(CliArgs(raw: ["agent-driver", "input", "--app", "MockApp", "--op", "type", "--idempotency-key", "-h"]).hasHelpFlag)
+
+        // Flag-aware parsing must never misread a string value as another flag
+        let trickyArgs = CliArgs(raw: ["agent-driver", "input", "--text", "--pretty", "--value", "--app", "--app", "TextEdit", "--op", "type"])
+        XCTAssertFalse(trickyArgs.hasFlag("--pretty"))
+        XCTAssertFalse(trickyArgs.pretty)
+        XCTAssertEqual(trickyArgs.value("--text"), "--pretty")
+        XCTAssertEqual(trickyArgs.value("--app"), "TextEdit")
+        XCTAssertEqual(trickyArgs.value("--op"), "type")
+
+        let menuMulti = CliArgs(raw: ["agent-driver", "menu", "--path", "File", "New", "--app", "TextEdit"])
+        XCTAssertEqual(menuMulti.positional(0), "menu")
+        XCTAssertNil(menuMulti.positional(1))
+        XCTAssertEqual(menuMulti.multiValues("--path"), ["File", "New"])
+
+        // Exact decimal serialization (no 0.85999999999999999 IEEE-754 drift)
+        let win = WindowInfo(
+            windowId: 1, bundleId: "com.test", appName: "Test", pid: 1, title: "T", state: "behind_other_windows",
+            minimized: false, hidden: false, maximized: false, occlusionRatio: 0.86, occludedBy: ["Code"],
+            bounds: RectDTO(x: 0, y: 0, w: 100, h: 100), displayId: 1
+        )
+        let winJson = JsonCodec.serialize(win.toDict())
+        XCTAssertTrue(winJson.contains("\"occlusion_ratio\":0.86"), "Got: \(winJson)")
+        XCTAssertFalse(winJson.contains("0.8599"))
+    }
+
+    func testRouterActReadUntruncatedAndInputReturnDiff() {
+        let driver = MockPlatformDriver()
+        let snapshots = SnapshotEngine()
+        let lanes = LaneScheduler()
+        let router = RpcRouter(
+            driver: driver,
+            snapshots: snapshots,
+            lanes: lanes,
+            idempotency: IdempotencyCache(),
+            logger: DaemonLogger(path: "/tmp/agent-driver-test.log"),
+            lifecycle: nil
+        )
+
+        _ = router.handle(reqId: "s1", method: "ui.snapshot", params: ["target": ["app": "MockApp"]], peerPid: 1)
+        // Mixed-case "READ" must normalize cleanly as non-mutating read
+        let (readResp, _) = router.handle(reqId: "r1", method: "ui.act", params: [
+            "target": ["app": "MockApp"], "rev": 1, "ref": "@e2", "op": "READ"
+        ], peerPid: 1)
+        let readRes = readResp["result"] as? [String: Any]
+        XCTAssertEqual(readRes?["ok"] as? Bool, true)
+        XCTAssertEqual(readRes?["op"] as? String, "read")
+        XCTAssertGreaterThan((readRes?["value_length"] as? Int) ?? 0, 200)
+        XCTAssertEqual(driver.performActionCalls, 0, "read op must not trigger mutating action")
+
+        // input --return-diff attaches incremental diff in a single RPC and warns when changed_count == 0
+        let (inResp, _) = router.handle(reqId: "i1", method: "ui.input", params: [
+            "target": ["app": "MockApp"], "op": "type", "text": "hello", "return_diff": true, "settle_ms": 50
+        ], peerPid: 1)
+        let inRes = inResp["result"] as? [String: Any]
+        XCTAssertEqual(inRes?["ok"] as? Bool, true)
+        XCTAssertEqual(inRes?["diff_status"] as? String, "ok")
+        XCTAssertEqual(inRes?["mode"] as? String, "diff")
+        XCTAssertEqual(inRes?["rev"] as? Int, 2)
+        XCTAssertEqual(inRes?["changed_count"] as? Int, 0)
+        XCTAssertEqual(inRes?["no_change_detected"] as? Bool, true)
+        XCTAssertNotNil(inRes?["warning"] as? String)
+        XCTAssertNotNil(inRes?["hint"] as? String)
+        XCTAssertEqual(driver.beginSettleCalls, 1, "Pre-armed settle session must start when settle_ms > 0")
+        XCTAssertEqual(driver.waitSettleCalls, 1)
+        XCTAssertEqual(driver.cancelSettleCalls, 1)
+
+        // Empty text must NOT trigger a false no_change_detected warning
+        let (emptyResp, _) = router.handle(reqId: "i2", method: "ui.input", params: [
+            "target": ["app": "MockApp"], "op": "type", "text": "", "return_diff": true, "settle_ms": 0
+        ], peerPid: 1)
+        let emptyRes = emptyResp["result"] as? [String: Any]
+        XCTAssertNil(emptyRes?["no_change_detected"])
+
+        // Closing window via sheet_opened after baseline rev returns compact incremental diff
+        driver.closeOpensSheet = true
+        let (sheetClose, _) = router.handle(reqId: "c2", method: "os.window_op", params: [
+            "target": ["app": "MockApp"], "op": "close"
+        ], peerPid: 1)
+        let sheetRes = sheetClose["result"] as? [String: Any]
+        XCTAssertEqual(sheetRes?["close_status"] as? String, "sheet_opened")
+        XCTAssertEqual(sheetRes?["mode"] as? String, "diff")
+
+        // Closing window cleanly prunes SnapshotEngine and LaneScheduler entries
+        driver.closeOpensSheet = false
+        _ = router.handle(reqId: "c3", method: "os.window_op", params: [
+            "target": ["app": "MockApp"], "op": "close"
+        ], peerPid: 1)
+        XCTAssertEqual(snapshots.trackedWindowCount, 0)
+        XCTAssertEqual(lanes.trackedQueueCount, 0)
+    }
+
+    func testSnapshotEngineSecureRedactionQueryTruncationAndPruning() {
+        let engine = SnapshotEngine()
+        let t1 = CanonicalTarget(bundleId: "com.test.a", name: "AppA", appPath: "/A.app", pid: 101, windowId: 1, windowTitle: "Login")
+        let t2 = CanonicalTarget(bundleId: "com.test.b", name: "AppB", appPath: "/B.app", pid: 202, windowId: 2, windowTitle: "Other")
+        let root = SemanticNode(stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "Login", isContainer: true, children: [
+            SemanticNode(stableKey: "tf:pw", rawRole: "AXTextField", shortRole: "tf", label: "Password", value: "s3cr3t-password", isSecure: true, isActionable: true),
+            SemanticNode(stableKey: "btn:ok", rawRole: "AXButton", shortRole: "btn", label: "Sign In", isActionable: true),
+            SemanticNode(stableKey: "txt:long", rawRole: "AXStaticText", shortRole: "txt", label: String(repeating: "x", count: 120), isActionable: false)
+        ])
+
+        let full = engine.render(
+            capture: RawTreeCapture(target: t1, windowState: "normal", root: root, visitedNodes: 10, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertTrue(full.tree.contains("[REDACTED]"))
+        XCTAssertFalse(full.tree.contains("s3cr3t-password"))
+
+        let filtered = engine.render(
+            capture: RawTreeCapture(target: t1, windowState: "normal", root: root, visitedNodes: 10, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: "sign in", maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertTrue(filtered.tree.contains("Sign In"))
+        XCTAssertFalse(filtered.tree.contains("Password"))
+
+        let tight = engine.render(
+            capture: RawTreeCapture(target: t1, windowState: "normal", root: root, visitedNodes: 10, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: nil, maxNodes: 250, maxChars: 170, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertTrue(tight.truncated)
+        XCTAssertTrue(tight.tree.contains("# truncated: true"))
+        XCTAssertLessThanOrEqual(tight.tree.count, 170, "Truncated tree including footer must respect maxChars")
+
+        // Duplicate AXIdentifier siblings must receive distinct stable @eN refs across revisions (no collision)
+        let hA = NSObject(); let hB = NSObject()
+        let dupEngine = SnapshotEngine()
+        let dupRoot = SemanticNode(stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "Tabs", isContainer: true, children: [
+            SemanticNode(stableKey: "id:closeTab", rawRole: "AXButton", shortRole: "btn", label: "Close", isActionable: true, platformHandle: hA),
+            SemanticNode(stableKey: "id:closeTab", rawRole: "AXButton", shortRole: "btn", label: "Close", isActionable: true, platformHandle: hB)
+        ])
+        let d1 = dupEngine.render(
+            capture: RawTreeCapture(target: t1, windowState: "normal", root: dupRoot, visitedNodes: 10, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        let d2 = dupEngine.render(
+            capture: RawTreeCapture(target: t1, windowState: "normal", root: dupRoot, visitedNodes: 10, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertTrue(d1.tree.contains("@e1 btn \"Close\""))
+        XCTAssertTrue(d1.tree.contains("@e2 btn \"Close\""))
+        XCTAssertTrue(d2.tree.contains("@e1 btn \"Close\""), "Rev 2 must keep @e1 distinct from @e2")
+        XCTAssertTrue(d2.tree.contains("@e2 btn \"Close\""))
+        let resolvedA = try? dupEngine.resolveRef(pid: t1.pid, windowId: 1, expectedRev: 2, ref: "@e1")
+        let resolvedB = try? dupEngine.resolveRef(pid: t1.pid, windowId: 1, expectedRev: 2, ref: "@e2")
+        XCTAssertTrue(resolvedA?.handle === hA)
+        XCTAssertTrue(resolvedB?.handle === hB)
+
+        // --query must preserve existing refs rather than wiping non-matching refs
+        _ = dupEngine.render(
+            capture: RawTreeCapture(target: t1, windowState: "normal", root: dupRoot, visitedNodes: 10, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: "nomatch", maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertNotNil(try? dupEngine.resolveRef(pid: t1.pid, windowId: 1, expectedRev: 3, ref: "@e1"))
+
+        // Collapsible wrapper must still emit all siblings even when capture.truncatedByBudget == true
+        let wrapRoot = SemanticNode(stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "Doc", isContainer: true, children: [
+            SemanticNode(stableKey: "grp:0", rawRole: "AXGroup", shortRole: "grp", label: "", isActionable: false, children: [
+                SemanticNode(stableKey: "btn:a", rawRole: "AXButton", shortRole: "btn", label: "Alpha", isActionable: true),
+                SemanticNode(stableKey: "btn:b", rawRole: "AXButton", shortRole: "btn", label: "Beta", isActionable: true),
+                SemanticNode(stableKey: "btn:c", rawRole: "AXButton", shortRole: "btn", label: "Gamma", isActionable: true)
+            ])
+        ])
+        let wrapOut = SnapshotEngine().render(
+            capture: RawTreeCapture(target: t1, windowState: "normal", root: wrapRoot, visitedNodes: 12000, truncatedByBudget: true),
+            wantDiff: false, baseRev: nil, scoped: false, query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertTrue(wrapOut.truncated)
+        XCTAssertTrue(wrapOut.tree.contains("Alpha"))
+        XCTAssertTrue(wrapOut.tree.contains("Beta"))
+        XCTAssertTrue(wrapOut.tree.contains("Gamma"))
+
+        _ = engine.render(
+            capture: RawTreeCapture(target: t2, windowState: "normal", root: root, visitedNodes: 10, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: nil, maxNodes: 250, maxChars: 8000, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertEqual(engine.trackedWindowCount, 2)
+        engine.pruneDeadProcesses { $0 == 101 }
+        XCTAssertEqual(engine.trackedWindowCount, 1)
+    }
+
+    func testLaneSchedulerFocusBusyTimeout() throws {
+        let lanes = LaneScheduler()
+        let acquired = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+
+        DispatchQueue.global().async {
+            _ = try? lanes.withFocusClipboardLane(timeoutMs: 1000) {
+                acquired.signal()
+                _ = release.wait(timeout: .now() + .seconds(2))
+            }
+        }
+        XCTAssertEqual(acquired.wait(timeout: .now() + .seconds(1)), .success)
+        defer { release.signal() }
+
+        XCTAssertThrowsError(try lanes.withFocusClipboardLane(timeoutMs: 60) { 1 }) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .busy)
+        }
     }
 
     func testRouterPhase2AdapterAllowlistAndExecution() {
@@ -223,6 +600,22 @@ final class CoreConformanceTests: XCTestCase {
         let driver = MockPlatformDriver()
         let router = makeRouter(driver)
 
+        // Path traversal & invalid format must fail fast with -32001 BEFORE Screen Recording TCC check
+        let (traversal, _) = router.handle(reqId: "v0a", method: "vision.capture", params: [
+            "target": ["app": "MockApp"], "output_path": "/tmp/../etc/escape.png"
+        ], peerPid: 1)
+        XCTAssertEqual((traversal["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
+
+        let (badFmt, _) = router.handle(reqId: "v0b", method: "vision.capture", params: [
+            "target": ["app": "MockApp"], "format": "bmp"
+        ], peerPid: 1)
+        XCTAssertEqual((badFmt["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
+
+        let (badConf, _) = router.handle(reqId: "v0c", method: "vision.ocr", params: [
+            "target": ["app": "MockApp"], "min_confidence": 1.5
+        ], peerPid: 1)
+        XCTAssertEqual((badConf["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
+
         // Screen Recording OFF -> fail-closed permission error
         let (denied, _) = router.handle(reqId: "v1", method: "vision.ocr", params: [
             "target": ["app": "MockApp"]
@@ -232,7 +625,7 @@ final class CoreConformanceTests: XCTestCase {
         // Screen Recording ON -> returns @o1 OCR blocks
         driver.perms = PermissionStatus(accessibility: true, postEvent: true, screenRecording: true)
         let (ocr, _) = router.handle(reqId: "v2", method: "vision.ocr", params: [
-            "target": ["app": "MockApp"], "lang": ["en-US", "zh-Hans"]
+            "target": ["app": "MockApp"], "languages": ["en-US", "zh-Hans"]
         ], peerPid: 1)
         let ocrRes = ocr["result"] as? [String: Any]
         let blocks = ocrRes?["blocks"] as? [[String: Any]]

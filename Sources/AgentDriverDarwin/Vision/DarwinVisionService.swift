@@ -17,35 +17,9 @@ public final class DarwinVisionService {
         self.appWindows = appWindows
     }
 
-    /// Validates an optional caller-supplied output path (rejects traversal, null bytes, and paths outside captures dir or /tmp).
-    public static func validateOutputPath(_ rawPath: String?, format: String) throws -> URL {
-        let ext = (format == "jpeg" || format == "jpg") ? "jpg" : "png"
-        let capturesDir = BuildInfo.capturesDirURL.standardizedFileURL
-        try FileManager.default.createDirectory(at: capturesDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        chmod(capturesDir.path, 0o700)
-
-        guard let raw = rawPath, !raw.isEmpty else {
-            let fileName = "win-\(UUID().uuidString.lowercased()).\(ext)"
-            return capturesDir.appendingPathComponent(fileName, isDirectory: false)
-        }
-
-        if raw.contains("\0") || raw.contains("..") {
-            throw DriverError(.config, "Invalid output_path: path traversal ('..') and null bytes are rejected.")
-        }
-        let expanded = (raw as NSString).expandingTildeInPath
-        let resolved = URL(fileURLWithPath: expanded).standardizedFileURL
-        let allowedRoots = [capturesDir.path, "/tmp", "/private/tmp"]
-        let isAllowed = allowedRoots.contains { root in
-            resolved.path == root || resolved.path.hasPrefix(root + "/")
-        }
-        guard isAllowed else {
-            throw DriverError(
-                .config,
-                "output_path must reside inside \(capturesDir.path) or /tmp.",
-                hint: "Omit --out to save automatically inside \(capturesDir.path)."
-            )
-        }
-        return resolved
+    /// Validates an optional caller-supplied output path via shared `VisionValidation` single source of truth.
+    public static func validateOutputPath(_ rawPath: String?, format: String, createCapturesDir: Bool = true) throws -> URL {
+        try VisionValidation.validateOutputPath(rawPath, format: format, createCapturesDir: createCapturesDir)
     }
 
     public func captureWindow(
@@ -54,11 +28,14 @@ public final class DarwinVisionService {
         outputPath: String?,
         maxDimension: Int
     ) throws -> (CanonicalTarget, CaptureResult) {
+        let normFormat = try VisionValidation.normalizeFormat(format)
+        // Validate output_path BEFORE Screen Recording TCC check so path traversal/symlinks always fail fast with -32001.
+        _ = try VisionValidation.validateOutputPath(outputPath, format: normFormat, createCapturesDir: false)
+
         try requireScreenRecordingTrust()
         pruneOldCaptures()
 
-        let normFormat = (format == "jpeg" || format == "jpg") ? "jpeg" : "png"
-        let destURL = try Self.validateOutputPath(outputPath, format: normFormat)
+        let destURL = try VisionValidation.validateOutputPath(outputPath, format: normFormat, createCapturesDir: true)
         let (resolved, winInfo) = try appWindows.resolveWindow(target)
         let cgImage = try captureSingleWindowImage(windowId: winInfo.windowId, maxDimension: max(256, min(maxDimension, 4096)))
         let byteCount = try writeImage(cgImage, to: destURL, format: normFormat)
@@ -80,6 +57,7 @@ public final class DarwinVisionService {
         keepImage: Bool,
         minConfidence: Double
     ) throws -> (CanonicalTarget, OcrResult) {
+        try VisionValidation.validateMinConfidence(minConfidence)
         try requireScreenRecordingTrust()
         pruneOldCaptures()
 
@@ -88,7 +66,7 @@ public final class DarwinVisionService {
 
         var savedPath: String? = nil
         if keepImage {
-            let destURL = try Self.validateOutputPath(nil, format: "png")
+            let destURL = try VisionValidation.validateOutputPath(nil, format: "png", createCapturesDir: true)
             _ = try writeImage(cgImage, to: destURL, format: "png")
             savedPath = destURL.path
         }
@@ -97,7 +75,7 @@ public final class DarwinVisionService {
             cgImage: cgImage,
             windowBounds: winInfo.bounds,
             languages: languages,
-            minConfidence: max(0.0, min(minConfidence, 1.0))
+            minConfidence: minConfidence
         )
 
         var lines = ["# win:\(winInfo.windowId) app:\(resolved.bundleId) ocr_blocks:\(blocks.count)"]
@@ -129,9 +107,25 @@ public final class DarwinVisionService {
     }
 
     private func captureSingleWindowImage(windowId: Int, maxDimension: Int) throws -> CGImage {
+        final class CaptureBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var image: CGImage?
+            private var error: Error?
+            func set(image: CGImage?, error: Error?) {
+                lock.lock()
+                self.image = image
+                self.error = error
+                lock.unlock()
+            }
+            func take() -> (image: CGImage?, error: Error?) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (image, error)
+            }
+        }
+
         let sem = DispatchSemaphore(value: 0)
-        var capturedImage: CGImage?
-        var capturedError: Error?
+        let box = CaptureBox()
 
         Task.detached {
             do {
@@ -146,9 +140,10 @@ public final class DarwinVisionService {
                 cfg.height = max(1, Int((scWin.frame.height * scale).rounded()))
                 cfg.showsCursor = false
                 cfg.scalesToFit = true
-                capturedImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+                let img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+                box.set(image: img, error: nil)
             } catch {
-                capturedError = error
+                box.set(image: nil, error: error)
             }
             sem.signal()
         }
@@ -156,11 +151,12 @@ public final class DarwinVisionService {
         guard sem.wait(timeout: .now() + .seconds(8)) == .success else {
             throw DriverError(.timeout, "ScreenCaptureKit single-window capture timed out after 8s.")
         }
-        if let derr = capturedError as? DriverError { throw derr }
-        if let err = capturedError {
+        let result = box.take()
+        if let derr = result.error as? DriverError { throw derr }
+        if let err = result.error {
             throw DriverError(.actionFailed, "ScreenCaptureKit capture failed: \(err.localizedDescription)")
         }
-        guard let img = capturedImage else {
+        guard let img = result.image else {
             throw DriverError(.actionFailed, "ScreenCaptureKit returned an empty image for window \(windowId).")
         }
         return img
@@ -182,8 +178,57 @@ public final class DarwinVisionService {
         guard data.length <= maxCaptureBytes else {
             throw DriverError(.actionFailed, "Encoded capture exceeds \(maxCaptureBytes / (1024 * 1024)) MiB cap; retry with smaller --max-dim.")
         }
-        try (data as Data).write(to: url, options: .atomic)
-        chmod(url.path, 0o600)
+
+        // Secure atomic write without world-readable umask window or TOCTOU symlink swap:
+        // open parent dir with O_NOFOLLOW -> create 0600 temp file via openat(O_EXCL|O_NOFOLLOW) -> fchmod(0600)
+        // -> write bytes -> verify target leaf via fstatat(AT_SYMLINK_NOFOLLOW) -> atomic renameat.
+        let parentDir = url.deletingLastPathComponent().path
+        let leafName = url.lastPathComponent
+        let dirFd = Darwin.open(parentDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard dirFd >= 0 else {
+            throw DriverError(.config, "Output parent directory '\(parentDir)' is missing, inaccessible, or a symbolic link (errno=\(errno)).")
+        }
+        defer { Darwin.close(dirFd) }
+
+        let tmpName = ".agent-driver-tmp-\(UUID().uuidString.lowercased())"
+        let tmpFd = openat(dirFd, tmpName, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard tmpFd >= 0 else {
+            throw DriverError(.actionFailed, "Failed to create secure temporary capture file (errno=\(errno)).")
+        }
+        var committed = false
+        defer {
+            Darwin.close(tmpFd)
+            if !committed { _ = unlinkat(dirFd, tmpName, 0) }
+        }
+        guard fchmod(tmpFd, 0o600) == 0 else {
+            throw DriverError(.actionFailed, "Failed to enforce 0600 permissions on capture file (errno=\(errno)).")
+        }
+
+        let bytes = data as Data
+        try bytes.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var written = 0
+            while written < bytes.count {
+                let n = Darwin.write(tmpFd, base.advanced(by: written), bytes.count - written)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw DriverError(.actionFailed, "Failed writing capture file (errno=\(errno)).")
+                }
+                written += n
+            }
+        }
+
+        var existingStat = stat()
+        if fstatat(dirFd, leafName, &existingStat, AT_SYMLINK_NOFOLLOW) == 0 {
+            let kind = existingStat.st_mode & S_IFMT
+            if kind == S_IFLNK || kind == S_IFDIR {
+                throw DriverError(.config, "Refused to overwrite symbolic link or directory at '\(url.path)'.")
+            }
+        }
+        guard renameat(dirFd, tmpName, dirFd, leafName) == 0 else {
+            throw DriverError(.actionFailed, "Failed to atomically commit capture file '\(url.path)' (errno=\(errno)).")
+        }
+        committed = true
         return data.length
     }
 

@@ -1,0 +1,29 @@
+{
+  "id": "S8",
+  "version": 1,
+  "title": "Window Minimize/Unminimize Round-Trip & Untruncated Element Read",
+  "status": "active",
+  "suite": "extended",
+  "tier": "P1",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 8,
+  "stdout_budget_chars": 14000,
+  "watch_paths": [
+    "Sources/AgentDriverDarwin/Window/",
+    "Sources/AgentDriverDarwin/DarwinDriver.swift",
+    "Sources/AgentDriverCore/Daemon/RpcRouter.swift"
+  ],
+  "zero_pollution_rules": [
+    "Do NOT modify or minimize any pre-existing user windows; create a temporary TextEdit document and discard it on teardown."
+  ],
+  "goal_prompt": "在临时 `TextEdit` 文档中后台写入一段超过 250 字符的文本，使用语义读取操作一次性获取该编辑框的完整未截断全文（验证长度与原文一致）；然后将该临时窗口按 `window_id` 最小化，再按同一个 `window_id` 取消最小化恢复可见，最后无痕关闭该临时文档。",
+  "checks": [
+    { "id": "S8.full-read", "desc": "语义读取返回 >= 250 字符完整内容", "match": { "cmd": "act.read" }, "mode": "any", "expect": { "value_length": { "$gte": 250 } } },
+    { "id": "S8.minimize", "desc": "按 window_id 最小化成功", "match": { "cmd": "window.minimize" }, "expect": { "ok": true } },
+    { "id": "S8.unminimize", "desc": "按同一 window_id 恢复成功", "match": { "cmd": "window.unminimize" }, "expect": { "ok": true } }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-31", "note": "Added extended scenario covering Phase 3/5 act --op read and minimized window --window-id unminimize" },
+    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" }
+  ]
+}

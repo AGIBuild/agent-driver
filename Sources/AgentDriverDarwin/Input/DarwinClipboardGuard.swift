@@ -34,6 +34,14 @@ public final class DarwinClipboardGuard {
             }
             var pairs: [(NSPasteboard.PasteboardType, Data)] = []
             for ptype in item.types {
+                if Date() > deadline {
+                    throw DriverError(
+                        .actionFailed,
+                        "Clipboard snapshot exceeded \(Int(maxDurationSec * 1000))ms time budget (likely large/remote pasteboard data).",
+                        hint: "Use --op type instead of paste, or clear oversized clipboard items.",
+                        data: ["reason": "clipboard_snapshot_timeout"]
+                    )
+                }
                 let rawName = ptype.rawValue
                 if rawName.contains("promise") || rawName.contains("Promise") || rawName.contains("NSFilesPromisePboardType") {
                     continue

@@ -14,7 +14,7 @@ public final class DaemonTransport {
             fd = try connectOrStart(forceRestart: forceRestart)
         } else {
             guard let existing = UnixSocketHelper.connect(path: BuildInfo.socketPath, timeoutMs: 250) else {
-                throw DriverError(.driverUnavailable, "Daemon is not running.", hint: "Run any command or 'agent-driver daemon restart' to start it.")
+                throw DriverError(.driverUnavailable, "Daemon is not running.", hint: "Run any command (auto-starts daemon) or 'agent-driver daemon restart' to start it.")
             }
             fd = existing
         }
@@ -36,9 +36,10 @@ public final class DaemonTransport {
 
     public func shutdownIfRunning(reason: String) {
         if let fd = UnixSocketHelper.connect(path: BuildInfo.socketPath, timeoutMs: 250) {
-            _ = try? sendOneRpc(fd: fd, method: "system.shutdown", params: ["reason": reason], timeoutMs: 1500)
+            let resp = try? sendOneRpc(fd: fd, method: "system.shutdown", params: ["reason": reason], timeoutMs: 1500)
+            let pid = ((resp?["result"] as? [String: Any])?["daemon_pid"] as? Int).map { Int32($0) }
             Darwin.close(fd)
-            waitUntilSocketCloses(timeoutSec: 2.0)
+            waitUntilDaemonExits(pid: pid, timeoutSec: 2.5)
         }
     }
 
@@ -70,9 +71,10 @@ public final class DaemonTransport {
                !shouldReplaceDaemon(pingResult: res) {
                 return fd
             }
-            _ = try? sendOneRpc(fd: fd, method: "system.shutdown", params: ["reason": "upgrade"], timeoutMs: 1500)
+            let shutResp = try? sendOneRpc(fd: fd, method: "system.shutdown", params: ["reason": "upgrade"], timeoutMs: 1500)
+            let oldPid = ((shutResp?["result"] as? [String: Any])?["daemon_pid"] as? Int).map { Int32($0) }
             Darwin.close(fd)
-            waitUntilSocketCloses(timeoutSec: 2.0)
+            waitUntilDaemonExits(pid: oldPid, timeoutSec: 2.5)
         } else if FileManager.default.fileExists(atPath: BuildInfo.socketPath) {
             unlink(BuildInfo.socketPath)
         }
@@ -113,16 +115,26 @@ public final class DaemonTransport {
         return 0
     }
 
-    private func waitUntilSocketCloses(timeoutSec: TimeInterval) {
+    public func waitUntilDaemonExits(pid: Int32?, timeoutSec: TimeInterval = 2.5) {
         let deadline = Date().addingTimeInterval(timeoutSec)
         while Date() < deadline {
             if let fd = UnixSocketHelper.connect(path: BuildInfo.socketPath, timeoutMs: 100) {
                 Darwin.close(fd)
-                Thread.sleep(forTimeInterval: 0.08)
-            } else {
-                break
+                Thread.sleep(forTimeInterval: 0.03)
+                continue
             }
+            if let p = pid, p > 1 {
+                if Darwin.kill(p, 0) == 0 || errno == EPERM {
+                    Thread.sleep(forTimeInterval: 0.03)
+                    continue
+                }
+            }
+            break
         }
+    }
+
+    public func waitUntilSocketCloses(timeoutSec: TimeInterval = 2.0) {
+        waitUntilDaemonExits(pid: nil, timeoutSec: timeoutSec)
     }
 
     private func launchDaemonBundle() throws {

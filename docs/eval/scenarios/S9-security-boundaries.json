@@ -1,0 +1,32 @@
+{
+  "id": "S9",
+  "version": 1,
+  "title": "Security Boundaries & Hardening Matrix",
+  "status": "active",
+  "suite": "extended",
+  "tier": "P1",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 6,
+  "stdout_budget_chars": 12000,
+  "watch_paths": [
+    "Sources/AgentDriverCore/Contract/VisionValidation.swift",
+    "Sources/AgentDriverCore/CLI/",
+    "Sources/AgentDriverCore/Transport/Framing.swift",
+    "Sources/AgentDriverDarwin/Input/",
+    "Sources/AgentDriverDarwin/Events/"
+  ],
+  "zero_pollution_rules": [
+    "Strictly read-only against user apps; clean up any temporary symlink or file created under /tmp/agent-driver-eval-*."
+  ],
+  "goal_prompt": "依次验证四类安全边界：(a) 向本地 OCR 传入一个非有限的最小置信度，确认返回配置错误而不是崩溃；(b) 让截图输出路径指向一个最终落在系统目录的 /tmp 软链接（文件名以 agent-driver-eval- 开头），确认被拦截；(c) 尝试点击目标 TextEdit 窗口范围之外的屏幕坐标，确认被守卫拦截而非误点其他应用；(d) 对一个临时文件做原子替换保存，确认事件等待能立即唤醒。",
+  "checks": [
+    { "id": "S9.nan-rejected", "desc": "非有限置信度返回 -32001", "match": { "cmd": "vision.ocr" }, "mode": "any", "expect": { "code": -32001, "_exit": 1 }, "capabilities": ["CAP-CLI-STRICT"] },
+    { "id": "S9.symlink-rejected", "desc": "悬空软链接逃逸返回 -32001", "match": { "cmd": "vision.capture", "argv_has": ["--out"] }, "mode": "any", "expect": { "code": -32001 }, "capabilities": ["CAP-CLI-STRICT", "CAP-SECURITY-BOUNDARIES"] },
+    { "id": "S9.oob-click", "desc": "越界点击返回 -32001", "match": { "cmd": "input.click_xy" }, "expect": { "code": -32001 }, "capabilities": ["CAP-SECURITY-BOUNDARIES"] },
+    { "id": "S9.atomic-save", "desc": "原子替换 < 1500 ms 唤醒", "match": { "cmd": "wait.file_change" }, "expect": { "matched": true, "elapsed_ms": { "$lt": 1500 } }, "capabilities": ["CAP-SECURITY-BOUNDARIES"] }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-31", "note": "Added extended security & hardening scenario covering Phase 5 review fixes" },
+    { "version": 2, "date": "2026-12-31", "note": "Executable checks; goal no longer names flags or targets" }
+  ]
+}

@@ -4,31 +4,50 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
+/// Result of validating a screen coordinate against a specific target window in `CGWindowList`.
+public enum PointTargetCheck: Equatable {
+    case clear
+    case occluded(by: String)
+    case outOfBounds(windowBounds: RectDTO)
+    case offScreen
+}
+
 /// Low-level macOS Accessibility (AXUIElement), multi-display geometry, occlusion, and Electron a11y helpers.
 public final class DarwinAXHelpers {
     private let lock = NSLock()
-    private var selfEnabledA11yPids: Set<Int32> = []
+    /// Tracks exact `(pid -> attributes)` that *we* flipped from false to true, so teardown never
+    /// disables pre-existing accessibility attributes enabled by VoiceOver or window managers.
+    private var selfEnabledA11yAttrs: [Int32: Set<String>] = [:]
 
     public init() {}
 
     public func exportSelfEnabledPids() -> [Int32] {
         lock.lock()
         defer { lock.unlock() }
-        return Array(selfEnabledA11yPids).sorted()
+        return Array(selfEnabledA11yAttrs.keys).sorted()
     }
 
     public func importSelfEnabledPids(_ pids: [Int32]) {
         lock.lock()
         defer { lock.unlock() }
-        for p in pids { selfEnabledA11yPids.insert(p) }
+        for p in pids {
+            selfEnabledA11yAttrs[p, default: []].formUnion(["AXManualAccessibility", "AXEnhancedUserInterface"])
+        }
     }
 
-    /// Lazily enables `AXManualAccessibility` + `AXEnhancedUserInterface` on Chromium/Electron apps
-    /// ONLY if not already true, recording ownership so shutdown restores only what we enabled.
-    public func ensureEnhancedA11yIfNeeded(pid: Int32, appEl: AXUIElement, bundleId: String) {
-        AXUIElementSetMessagingTimeout(appEl, 1.0)
+    /// Detects Electron/Chromium apps generically via bundled frameworks, plus known Chromium browsers.
+    public static func isLikelyChromiumOrElectron(appPath: String, bundleId: String) -> Bool {
+        if !appPath.isEmpty {
+            let fm = FileManager.default
+            let frameworksDir = (appPath as NSString).appendingPathComponent("Contents/Frameworks")
+            if fm.fileExists(atPath: (frameworksDir as NSString).appendingPathComponent("Electron Framework.framework"))
+                || fm.fileExists(atPath: (frameworksDir as NSString).appendingPathComponent("Chromium Embedded Framework.framework")) {
+                return true
+            }
+        }
         let lower = bundleId.lowercased()
-        let likelyElectron = lower.contains("electron")
+        return lower.contains("electron")
+            || lower.contains("todesktop")
             || lower.contains("vscode")
             || lower.contains("cursor")
             || lower.contains("slack")
@@ -41,23 +60,48 @@ public final class DarwinAXHelpers {
             || lower.contains("arc")
             || lower.contains("edge")
             || lower.contains("teams")
-        guard likelyElectron else { return }
+            || lower.contains("codex")
+    }
 
-        var enabledAny = false
+    /// Lazily enables `AXManualAccessibility` + `AXEnhancedUserInterface` on Chromium/Electron apps
+    /// ONLY if not already true, recording per-attribute ownership unless `keepA11y` is requested.
+    @discardableResult
+    public func ensureEnhancedA11yIfNeeded(
+        pid: Int32,
+        appEl: AXUIElement,
+        bundleId: String,
+        appPath: String = "",
+        keepA11y: Bool = false
+    ) -> Bool {
+        AXUIElementSetMessagingTimeout(appEl, 1.0)
+        guard Self.isLikelyChromiumOrElectron(appPath: appPath, bundleId: bundleId) else { return false }
+        return enableEnhancedA11y(pid: pid, appEl: appEl, keepA11y: keepA11y)
+    }
+
+    /// Attempts to enable `AXManualAccessibility` + `AXEnhancedUserInterface` on any app (used for both Electron and `ax_blind_suspected` fallback).
+    @discardableResult
+    public func enableEnhancedA11y(pid: Int32, appEl: AXUIElement, keepA11y: Bool = false) -> Bool {
+        AXUIElementSetMessagingTimeout(appEl, 1.0)
+        var newlyEnabled: [String] = []
         for attr in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
             var curVal: CFTypeRef?
             let rc = AXUIElementCopyAttributeValue(appEl, attr as CFString, &curVal)
             if rc == .success, let n = curVal as? NSNumber, n.boolValue { continue }
             if AXUIElementSetAttributeValue(appEl, attr as CFString, kCFBooleanTrue) == .success {
-                enabledAny = true
+                newlyEnabled.append(attr)
             }
         }
-        if enabledAny {
-            lock.lock()
-            selfEnabledA11yPids.insert(pid)
-            lock.unlock()
+        lock.lock()
+        if keepA11y {
+            selfEnabledA11yAttrs.removeValue(forKey: pid)
+        } else if !newlyEnabled.isEmpty {
+            selfEnabledA11yAttrs[pid, default: []].formUnion(newlyEnabled)
+        }
+        lock.unlock()
+        if !newlyEnabled.isEmpty {
             Thread.sleep(forTimeInterval: 0.15)
         }
+        return !newlyEnabled.isEmpty
     }
 
     /// Temporarily pauses AXEnhancedUserInterface during Electron move/resize (v1.3 §4.6).
@@ -80,14 +124,15 @@ public final class DarwinAXHelpers {
     public func restoreSelfEnabledA11y(reason: String) {
         if reason == "upgrade" { return }
         lock.lock()
-        let pids = Array(selfEnabledA11yPids)
-        selfEnabledA11yPids.removeAll()
+        let snapshot = selfEnabledA11yAttrs
+        selfEnabledA11yAttrs.removeAll()
         lock.unlock()
-        for pid in pids {
+        for (pid, attrs) in snapshot {
             let appEl = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(appEl, 0.5)
-            _ = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanFalse)
-            _ = AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+            for attr in attrs {
+                _ = AXUIElementSetAttributeValue(appEl, attr as CFString, kCFBooleanFalse)
+            }
         }
     }
 
@@ -95,26 +140,32 @@ public final class DarwinAXHelpers {
     public func frontmostPid() -> Int32? {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.5)
-        var focusedRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute as CFString, &focusedRef) == .success,
-           let ref = focusedRef {
+        if let focusedEl = elementAttr(sys, kAXFocusedApplicationAttribute) {
             var pid: pid_t = 0
-            if AXUIElementGetPid(ref as! AXUIElement, &pid) == .success, pid > 0 {
+            if AXUIElementGetPid(focusedEl, &pid) == .success, pid > 0 {
                 return pid
             }
         }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
 
-    /// Reliably brings `pid` to front from an `LSUIElement` background daemon via AX `kAXFrontmostAttribute`.
+    /// Reliably brings `pid` to front from a background GCD thread in an `LSUIElement` daemon.
+    /// Uses thread-safe AX `kAXFrontmostAttribute` first (~10ms); avoids calling `NSRunningApplication.activate`
+    /// unconditionally from a background thread (which stalls ~1000ms waiting on AppKit main-RunLoop negotiation).
     public func activateApp(pid: Int32) -> Bool {
-        let appEl = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(appEl, 1.0)
-        let axOk = (AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success)
-        if let running = NSRunningApplication(processIdentifier: pid) {
-            _ = running.activate(options: [.activateAllWindows])
+        let running = NSRunningApplication(processIdentifier: pid)
+        if running?.isHidden == true {
+            _ = running?.unhide()
         }
-        return axOk
+        let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.5)
+        if AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success {
+            return true
+        }
+        if let running = running {
+            return running.activate(options: [.activateAllWindows])
+        }
+        return false
     }
 
     // MARK: - AX Attribute Helpers
@@ -122,6 +173,14 @@ public final class DarwinAXHelpers {
     public func copyAttr(_ el: AXUIElement, _ attr: String) -> CFTypeRef? {
         var val: CFTypeRef?
         return AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success ? val : nil
+    }
+
+    /// Type-checked AXUIElement attribute accessor verifying `CFGetTypeID` (never force-casting `kCFNull`).
+    public func elementAttr(_ el: AXUIElement, _ attr: String) -> AXUIElement? {
+        guard let val = copyAttr(el, attr), CFGetTypeID(val) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return (val as! AXUIElement)
     }
 
     public func stringAttr(_ el: AXUIElement, _ attr: String) -> String? {
@@ -146,6 +205,35 @@ public final class DarwinAXHelpers {
         var arr: CFArray?
         guard AXUIElementCopyActionNames(el, &arr) == .success, let names = arr as? [String] else { return [] }
         return names
+    }
+
+    public func hasAttachedSheetOrDialog(_ axWin: AXUIElement) -> Bool {
+        if let sheets = copyAttr(axWin, "AXSheets") as? [AXUIElement], !sheets.isEmpty {
+            return true
+        }
+        for child in children(of: axWin) {
+            let role = stringAttr(child, kAXRoleAttribute) ?? ""
+            if role == "AXSheet" || role == "AXDialog" {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func cleanLabel(_ raw: String?) -> String {
+        guard let raw = raw else { return "" }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func subroleLabel(for subrole: String) -> String {
+        switch subrole {
+        case "AXCloseButton": return "close"
+        case "AXMinimizeButton": return "minimize"
+        case "AXFullScreenButton": return "fullscreen"
+        case "AXZoomButton": return "zoom"
+        case "AXToolbarButton": return "toolbar"
+        default: return ""
+        }
     }
 
     public func liveShortRole(of el: AXUIElement) -> String? {
@@ -198,7 +286,9 @@ public final class DarwinAXHelpers {
             if wid == windowId { break }
             let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
             let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
-            if layer < 0 || alpha <= 0.01 { continue }
+            // Only normal-layer (kCGNormalWindowLevel == 0) visible windows count as occluders;
+            // ignore Dock/Desktop/MenuBar overlay layers that otherwise report false 100% occlusion.
+            if layer != 0 || alpha <= 0.01 { continue }
             let r = rectFromCgBounds(w[kCGWindowBounds as String] as? [String: Any])
             if r.w <= 1 || r.h <= 1 { continue }
             let owner = (w[kCGWindowOwnerName as String] as? String) ?? "unknown"
@@ -222,6 +312,42 @@ public final class DarwinAXHelpers {
         }
         let ratio = (Double(covered) / Double(grid * grid) * 1000.0).rounded() / 1000.0
         return (ratio, Array(occluders).sorted())
+    }
+
+    /// Strictly validates that `point` lies inside `targetWindowId`'s on-screen bounds and is not occluded
+    /// by any normal-layer window above it (fail-closed for off-screen windows and out-of-bounds clicks).
+    public func checkPointForWindow(point: CGPoint, targetWindowId: Int, cgList: [[String: Any]]) -> PointTargetCheck {
+        guard targetWindowId > 0 else { return .offScreen }
+        var occluderAbove: String? = nil
+        for w in cgList {
+            let wid = (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+            let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            let r = rectFromCgBounds(w[kCGWindowBounds as String] as? [String: Any])
+            if wid == targetWindowId {
+                guard layer == 0, alpha > 0.01, r.w > 1, r.h > 1 else { return .offScreen }
+                let targetRect = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
+                guard targetRect.contains(point) else { return .outOfBounds(windowBounds: r) }
+                if let occ = occluderAbove { return .occluded(by: occ) }
+                return .clear
+            }
+            if layer != 0 || alpha <= 0.01 { continue }
+            if r.w <= 1 || r.h <= 1 { continue }
+            if occluderAbove == nil && CGRect(x: r.x, y: r.y, width: r.w, height: r.h).contains(point) {
+                occluderAbove = (w[kCGWindowOwnerName as String] as? String) ?? "unknown"
+            }
+        }
+        return .offScreen
+    }
+
+    /// Checks whether a screen coordinate intended for `targetWindowId` is currently covered or outside target bounds.
+    public func isPointOccluded(point: CGPoint, targetWindowId: Int, cgList: [[String: Any]]) -> (occluded: Bool, occludedBy: String?) {
+        switch checkPointForWindow(point: point, targetWindowId: targetWindowId, cgList: cgList) {
+        case .clear: return (false, nil)
+        case .occluded(let owner): return (true, owner)
+        case .outOfBounds: return (true, "outside_target_window")
+        case .offScreen: return (true, "target_off_screen")
+        }
     }
 
     public func displayId(for rect: RectDTO) -> Int {
@@ -255,14 +381,18 @@ public final class DarwinAXHelpers {
             visited += 1
 
             let axRole = stringAttr(el, kAXRoleAttribute) ?? "AXUnknown"
+            // Prune pure visual/layout noise nodes that bloat Agent context without semantic value.
+            if axRole == "AXRulerMarker" { return nil }
             let subrole = stringAttr(el, kAXSubroleAttribute) ?? ""
             let shortRole = mapRole(axRole: axRole, subrole: subrole)
 
-            let title = stringAttr(el, kAXTitleAttribute) ?? ""
-            let desc = stringAttr(el, kAXDescriptionAttribute) ?? ""
-            let placeholder = stringAttr(el, kAXPlaceholderValueAttribute) ?? ""
+            let title = Self.cleanLabel(stringAttr(el, kAXTitleAttribute))
+            let desc = Self.cleanLabel(stringAttr(el, kAXDescriptionAttribute))
+            let placeholder = Self.cleanLabel(stringAttr(el, kAXPlaceholderValueAttribute))
             let identifier = stringAttr(el, kAXIdentifierAttribute) ?? ""
-            let label = !title.isEmpty ? title : (!desc.isEmpty ? desc : placeholder)
+            let label = !title.isEmpty
+                ? title
+                : (!desc.isEmpty ? desc : (!placeholder.isEmpty ? placeholder : Self.subroleLabel(for: subrole)))
 
             let isSecure = (subrole == "AXSecureTextField" || axRole == "AXSecureTextField")
             var value: String? = nil
@@ -274,6 +404,7 @@ public final class DarwinAXHelpers {
             if boolAttr(el, kAXFocusedAttribute) == true { states.append("focused") }
             if boolAttr(el, kAXSelectedAttribute) == true { states.append("selected") }
             if boolAttr(el, kAXEnabledAttribute) == false { states.append("disabled") }
+            if shortRole == "scrollbar" && states.contains("disabled") { return nil }
             if boolAttr(el, kAXExpandedAttribute) == true { states.append("expanded") }
             if let vNum = copyAttr(el, kAXValueAttribute) as? NSNumber,
                (shortRole == "chk" || shortRole == "radio" || shortRole == "switch") {

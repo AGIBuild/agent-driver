@@ -14,6 +14,13 @@ public enum RpcFraming {
     }
 
     public static func writeJson(fd: Int32, dict: [String: Any]) throws {
+        guard JSONSerialization.isValidJSONObject(dict) else {
+            throw DriverError(
+                .config,
+                "RPC payload contains non-serializable values (e.g. NaN or Infinity).",
+                hint: "Ensure all numeric options are finite numbers."
+            )
+        }
         let data = try JSONSerialization.data(withJSONObject: dict, options: [])
         try writeFrame(fd: fd, payload: data)
     }

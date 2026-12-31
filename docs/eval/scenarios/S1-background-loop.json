@@ -1,0 +1,37 @@
+{
+  "id": "S1",
+  "version": 1,
+  "title": "Background Semantic Loop & Split Close-Sheet",
+  "status": "active",
+  "suite": "smoke",
+  "tier": "P0",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 8,
+  "stdout_budget_chars": 12000,
+  "watch_paths": [
+    "Sources/AgentDriverCore/Engine/SnapshotEngine.swift",
+    "Sources/AgentDriverCore/CLI/",
+    "Sources/AgentDriverDarwin/Input/",
+    "Sources/AgentDriverDarwin/Accessibility/",
+    "Sources/AgentDriverDarwin/Window/",
+    "Sources/AgentDriverDarwin/Events/",
+    "Sources/AgentDriverDarwin/DarwinDriver.swift"
+  ],
+  "zero_pollution_rules": [
+    "Do NOT modify or close any pre-existing user windows (including any pre-existing TextEdit window).",
+    "Create a brand-new blank TextEdit document and clean up ONLY that newly created document."
+  ],
+  "goal_prompt": "在不抢占当前窗口焦点的前提下，确保 `TextEdit` 打开一个新空白文档，后台输入包含中文、Emoji 与换行的两行文本，通过增量 Diff 确认文本已写入，再尝试关闭该文档并在保存确认弹窗中点选不保存/删除按钮完成清理。",
+  "checks": [
+    { "id": "S1.background-type", "desc": "后台键入走 post_to_pid 且不抢焦点", "match": { "cmd": "input.type" }, "expect": { "method_used": "post_to_pid", "focus_switched": false } },
+    { "id": "S1.diff-evidence", "desc": "增量 Diff 含 ~ 变更行", "match": { "cmd": "*" }, "mode": "any", "expect": { "tree": { "$contains": "~ " } } },
+    { "id": "S1.discard-closes", "desc": "点不保存后返回 window_closed", "match": { "cmd": "act.press" }, "mode": "any", "expect": { "action_ok": true, "diff_status": "window_closed" }, "capabilities": ["CAP-CLOSE-SHEET"] },
+    { "id": "S1.chrome-label", "desc": "TextEdit 窗口控制按钮带语义标签", "match": { "cmd": "*" }, "mode": "any", "expect": { "tree": { "$contains": "btn \"close\"" } }, "capabilities": ["CAP-CHROME-LABEL"] },
+    { "id": "S1.new-window-target", "desc": "menu File > New 返回的 target.window_id 是新文档窗口", "manual": true, "capabilities": ["CAP-TARGET-SYNC"] },
+    { "id": "S1.no-retry", "desc": "window_closed 之后没有重复提交，未复用已删 @eN", "manual": true }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },
+    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" }
+  ]
+}

@@ -121,9 +121,81 @@ public final class DarwinAppWindowService {
     }
 
     public func listWindows(target: TargetQuery?) throws -> [WindowInfo] {
+        try listWindows(target: target, enrichAxTitles: true)
+    }
+
+    public func listWindows(target: TargetQuery?, enrichAxTitles: Bool) throws -> [WindowInfo] {
         let filterPid: Int32? = try target.map { try resolveApp($0).pid }
         let cgList = ax.cgWindowList()
         let frontPid = ax.frontmostPid()
+
+        // Enrich window titles via AX so windows expose real titles even without Screen Recording TCC.
+        // Scoped queries use 0.4s timeout; workspace-wide queries probe unique PIDs concurrently with 0.15s cap.
+        final class AxTitleBag: @unchecked Sendable {
+            private let lock = NSLock()
+            var titlesByWindowId: [Int: String] = [:]
+            /// Tracks live AX window IDs per PID whenever `kAXWindowsAttribute` succeeded (even if empty,
+            /// so closing an app's *last* window still filters fading ghost windows).
+            var knownIdsByPid: [Int32: Set<Int>] = [:]
+            func markReadable(pid: Int32) {
+                lock.lock()
+                if knownIdsByPid[pid] == nil { knownIdsByPid[pid] = [] }
+                lock.unlock()
+            }
+            func record(pid: Int32, wid: Int, title: String?) {
+                lock.lock()
+                knownIdsByPid[pid, default: []].insert(wid)
+                if let t = title, !t.isEmpty {
+                    titlesByWindowId[wid] = t
+                }
+                lock.unlock()
+            }
+        }
+        let titleBag = AxTitleBag()
+        if enrichAxTitles && AXIsProcessTrusted() {
+            if let fp = filterPid {
+                if let axWins = axWindowsForAppIfReadable(pid: fp, timeoutSec: 0.4) {
+                    titleBag.markReadable(pid: fp)
+                    for axWin in axWins {
+                        AXUIElementSetMessagingTimeout(axWin, 0.25)
+                        if let wid = ax.axWindowId(of: axWin) {
+                            titleBag.record(pid: fp, wid: wid, title: ax.stringAttr(axWin, kAXTitleAttribute))
+                        }
+                    }
+                }
+            } else {
+                var pidsNeedingTitles: [Int32] = []
+                var seenPids = Set<Int32>()
+                for w in cgList {
+                    let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+                    if layer != 0 { continue }
+                    let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+                    if alpha <= 0.01 { continue }
+                    let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+                    guard pid > 0, !seenPids.contains(pid) else { continue }
+                    let cgTitle = (w[kCGWindowName as String] as? String) ?? ""
+                    if cgTitle.isEmpty {
+                        seenPids.insert(pid)
+                        pidsNeedingTitles.append(pid)
+                    }
+                }
+                if !pidsNeedingTitles.isEmpty {
+                    DispatchQueue.concurrentPerform(iterations: pidsNeedingTitles.count) { idx in
+                        let pid = pidsNeedingTitles[idx]
+                        if let axWins = self.axWindowsForAppIfReadable(pid: pid, timeoutSec: 0.08) {
+                            titleBag.markReadable(pid: pid)
+                            for axWin in axWins {
+                                AXUIElementSetMessagingTimeout(axWin, 0.08)
+                                if let wid = self.ax.axWindowId(of: axWin) {
+                                    titleBag.record(pid: pid, wid: wid, title: self.ax.stringAttr(axWin, kAXTitleAttribute))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         var out: [WindowInfo] = []
         var zOrder = 0
 
@@ -132,12 +204,19 @@ public final class DarwinAppWindowService {
             if let fp = filterPid, pid != fp { continue }
             let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
             if layer != 0 { continue }
+            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            if alpha <= 0.01 { continue }
             let wid = (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+            // Skip closing/fading AppKit ghost windows that AXWindows has already removed (including last window).
+            if alpha < 0.98, let known = titleBag.knownIdsByPid[pid], !known.contains(wid) {
+                continue
+            }
             let bounds = ax.rectFromCgBounds(w[kCGWindowBounds as String] as? [String: Any])
             if bounds.w < 10 || bounds.h < 10 { continue }
 
             let ownerName = (w[kCGWindowOwnerName as String] as? String) ?? ""
-            let title = (w[kCGWindowName as String] as? String) ?? ""
+            let cgTitle = (w[kCGWindowName as String] as? String) ?? ""
+            let title = !cgTitle.isEmpty ? cgTitle : (titleBag.titlesByWindowId[wid] ?? "")
             let appObj = NSRunningApplication(processIdentifier: pid)
             let bundleId = appObj?.bundleIdentifier ?? ""
             let isHidden = appObj?.isHidden ?? false
@@ -177,28 +256,7 @@ public final class DarwinAppWindowService {
         let appTarget = try resolveApp(query)
         let wins = try listWindows(target: TargetQuery(pid: appTarget.pid))
 
-        if let wid = query.windowId {
-            guard let w = wins.first(where: { $0.windowId == wid }) else {
-                throw DriverError(.targetNotFound, "Window \(wid) not found for app '\(appTarget.name)'.")
-            }
-            return (withWindow(appTarget, wid: w.windowId, title: w.title), w)
-        }
-
-        if let wTitle = query.windowTitle, !wTitle.isEmpty {
-            let lower = wTitle.lowercased()
-            let matches = wins.filter { $0.title.lowercased().contains(lower) }
-            if matches.count == 1, let w = matches.first { return (withWindow(appTarget, wid: w.windowId, title: w.title), w) }
-            if matches.count > 1 {
-                throw DriverError(.ambiguous, "Multiple windows in '\(appTarget.name)' matched title '\(wTitle)'.", hint: "Specify --window-id from candidates.", data: ["candidates": matches.map { $0.toDict() }])
-            }
-            throw DriverError(.targetNotFound, "No window in '\(appTarget.name)' matched title '\(wTitle)'.")
-        }
-
-        if let first = wins.first {
-            return (withWindow(appTarget, wid: first.windowId, title: first.title), first)
-        }
-
-        if let axWin = axWindowsForApp(pid: appTarget.pid).first {
+        func makeOffscreenWindowInfo(axWin: AXUIElement) -> (CanonicalTarget, WindowInfo) {
             let wid = ax.axWindowId(of: axWin) ?? 0
             let title = ax.stringAttr(axWin, kAXTitleAttribute) ?? ""
             let bounds = ax.frame(of: axWin) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
@@ -209,6 +267,45 @@ public final class DarwinAppWindowService {
                 occlusionRatio: 0.0, occludedBy: [], bounds: bounds, displayId: ax.displayId(for: bounds)
             )
             return (withWindow(appTarget, wid: wid, title: title), wi)
+        }
+
+        if let wid = query.windowId {
+            if let w = wins.first(where: { $0.windowId == wid }) {
+                return (withWindow(appTarget, wid: w.windowId, title: w.title), w)
+            }
+            // Fall back to AXWindows so minimized/hidden windows remain addressable (e.g. `window --op unminimize`).
+            if let axWin = axWindowsForApp(pid: appTarget.pid).first(where: { ax.axWindowId(of: $0) == wid }) {
+                return makeOffscreenWindowInfo(axWin: axWin)
+            }
+            throw DriverError(.targetNotFound, "Window \(wid) not found for app '\(appTarget.name)'.")
+        }
+
+        if let wTitle = query.windowTitle, !wTitle.isEmpty {
+            let lower = wTitle.lowercased()
+            let matches = wins.filter { $0.title.lowercased().contains(lower) }
+            if matches.count == 1, let w = matches.first { return (withWindow(appTarget, wid: w.windowId, title: w.title), w) }
+            if matches.count > 1 {
+                throw DriverError(.ambiguous, "Multiple windows in '\(appTarget.name)' matched title '\(wTitle)'.", hint: "Specify --window-id from candidates.", data: ["candidates": matches.map { $0.toDict() }])
+            }
+            let axMatches = axWindowsForApp(pid: appTarget.pid).filter {
+                (ax.stringAttr($0, kAXTitleAttribute) ?? "").lowercased().contains(lower)
+            }
+            if axMatches.count == 1, let axWin = axMatches.first {
+                return makeOffscreenWindowInfo(axWin: axWin)
+            }
+            if axMatches.count > 1 {
+                let cands = axMatches.map { makeOffscreenWindowInfo(axWin: $0).1.toDict() }
+                throw DriverError(.ambiguous, "Multiple minimized/hidden windows in '\(appTarget.name)' matched title '\(wTitle)'.", hint: "Specify --window-id from candidates.", data: ["candidates": cands])
+            }
+            throw DriverError(.targetNotFound, "No window in '\(appTarget.name)' matched title '\(wTitle)'.")
+        }
+
+        if let first = wins.first {
+            return (withWindow(appTarget, wid: first.windowId, title: first.title), first)
+        }
+
+        if let axWin = axWindowsForApp(pid: appTarget.pid).first {
+            return makeOffscreenWindowInfo(axWin: axWin)
         }
 
         throw DriverError(.targetNotFound, "Application '\(appTarget.name)' currently has no accessible windows.")
@@ -271,30 +368,111 @@ public final class DarwinAppWindowService {
             return (["ok": true, "op": op, "target": resolved.toDict()], nil)
 
         case "close":
-            guard let closeBtnRef = ax.copyAttr(axWin, kAXCloseButtonAttribute) else {
+            guard let closeBtn = ax.elementAttr(axWin, kAXCloseButtonAttribute) else {
                 throw DriverError(.actionFailed, "Window does not expose an AXCloseButton.")
             }
-            let rc = AXUIElementPerformAction(closeBtnRef as! AXUIElement, kAXPressAction as CFString)
-            guard rc == .success else {
-                throw DriverError(.actionFailed, "Failed to press window close button (AXError \(rc.rawValue)).")
+            AXUIElementSetMessagingTimeout(closeBtn, 1.0)
+            let rc = AXUIElementPerformAction(closeBtn, kAXPressAction as CFString)
+
+            // Pressing close on an unsaved document often opens an AppKit modal sheet synchronously,
+            // causing AXPress to time out with kAXErrorCannotComplete (-25204) even though the sheet opened.
+            let checkDeadline = Date().addingTimeInterval(rc == .success ? 0.35 : 0.25)
+            var closeStatus = "requested"
+            while Date() < checkDeadline {
+                if !isWindowPresent(pid: resolved.pid, windowId: winInfo.windowId) {
+                    closeStatus = "closed"
+                    break
+                }
+                if let liveWin = findAxWindow(pid: resolved.pid, windowId: winInfo.windowId),
+                   ax.hasAttachedSheetOrDialog(liveWin) {
+                    closeStatus = "sheet_opened"
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.05)
             }
-            return (["ok": true, "op": op, "target": resolved.toDict()], winInfo.windowId)
+
+            if closeStatus == "closed" {
+                return (["ok": true, "op": op, "close_status": "closed", "target": resolved.toDict()], winInfo.windowId)
+            }
+            if closeStatus == "sheet_opened" {
+                return ([
+                    "ok": true,
+                    "op": op,
+                    "close_status": "sheet_opened",
+                    "hint": "Window close opened a confirmation sheet/dialog (e.g. Save/Delete). Use the attached @eN refs (or run 'snapshot') and press the desired button.",
+                    "target": resolved.toDict()
+                ], nil)
+            }
+            guard rc == .success else {
+                throw DriverError(
+                    .actionFailed,
+                    "Failed to press window close button (AXError \(rc.rawValue)).",
+                    hint: "Run 'agent-driver snapshot' on the window to check whether a modal dialog or disabled close button blocked closing."
+                )
+            }
+            return (["ok": true, "op": op, "close_status": closeStatus, "target": resolved.toDict()], winInfo.windowId)
 
         default:
             throw DriverError(.config, "Unsupported os.window_op '\(op)'. Expected focus|raise|move|resize|minimize|unminimize|close.")
         }
     }
 
-    public func axWindowsForApp(pid: Int32) -> [AXUIElement] {
+    public func axWindowsForAppIfReadable(pid: Int32, timeoutSec: Float = 1.0) -> [AXUIElement]? {
         let appEl = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(appEl, 1.0)
-        return (ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        AXUIElementSetMessagingTimeout(appEl, timeoutSec)
+        return ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement]
+    }
+
+    public func axWindowsForApp(pid: Int32, timeoutSec: Float = 1.0) -> [AXUIElement] {
+        axWindowsForAppIfReadable(pid: pid, timeoutSec: timeoutSec) ?? []
     }
 
     public func findAxWindow(pid: Int32, windowId: Int) -> AXUIElement? {
         let wins = axWindowsForApp(pid: pid)
-        if windowId > 0, let exact = wins.first(where: { ax.axWindowId(of: $0) == windowId }) { return exact }
-        return wins.first
+        guard windowId > 0 else { return wins.first }
+        if let exact = wins.first(where: { ax.axWindowId(of: $0) == windowId }) {
+            return exact
+        }
+        // Check if `windowId` refers to a modal AXSheet/AXDialog attached to one of this app's AXWindows.
+        for w in wins {
+            if let sheets = ax.copyAttr(w, "AXSheets") as? [AXUIElement],
+               sheets.contains(where: { ax.axWindowId(of: $0) == windowId }) {
+                return w
+            }
+            if ax.children(of: w).contains(where: {
+                let role = ax.stringAttr($0, kAXRoleAttribute) ?? ""
+                return (role == "AXSheet" || role == "AXDialog") && ax.axWindowId(of: $0) == windowId
+            }) {
+                return w
+            }
+        }
+        // Never silently fall back to a different window when AX window IDs are readable and `windowId` is gone.
+        let anyHasId = wins.contains { ax.axWindowId(of: $0) != nil }
+        return anyHasId ? nil : wins.first
+    }
+
+    public func isWindowPresent(pid: Int32, windowId: Int) -> Bool {
+        if windowId <= 0 {
+            return !axWindowsForApp(pid: pid).isEmpty
+        }
+        let axWinsOpt = AXIsProcessTrusted() ? axWindowsForAppIfReadable(pid: pid, timeoutSec: 0.4) : nil
+        let axIds: Set<Int>? = axWinsOpt.map { Set($0.compactMap { ax.axWindowId(of: $0) }) }
+        if let ids = axIds, ids.contains(windowId) {
+            return true
+        }
+        let cgList = ax.cgWindowList()
+        for w in cgList {
+            let p = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            let wid = (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+            guard p == pid && wid == windowId else { continue }
+            let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            if layer != 0 || alpha <= 0.01 { continue }
+            // Ignore fading AppKit ghost windows already removed from AXWindows.
+            if alpha < 0.98, let ids = axIds, !ids.contains(windowId) { continue }
+            return true
+        }
+        return false
     }
 
     private func makeTarget(_ app: NSRunningApplication) -> CanonicalTarget {

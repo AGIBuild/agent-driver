@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "run_id": "2026-12-30-run-001",
+  "run_number": 1,
+  "date": "2026-12-30",
+  "timestamp": null,
+  "title": "Initial v0.2.0 Baseline Discovery",
+  "driver_version": "0.2.0",
+  "build_sha256": "acda4c402e1197ae",
+  "git_commit": "initial-baseline",
+  "suite": "smoke",
+  "host": {
+    "os": "macOS 27.3.1 (26C91)",
+    "arch": "arm64",
+    "vision_ready": false
+  },
+  "code_gate": {
+    "unit_tests_passed": 15,
+    "unit_tests_total": 15,
+    "warnings_as_errors": true
+  },
+  "invariants": {
+    "INV-1": { "pass": true, "note": "Clipboard SHA-256 unchanged (fac08ae1...ba6d10)" },
+    "INV-2": { "pass": true, "note": "Focus non-interference (focus_restored: true)" },
+    "INV-3": { "pass": true, "note": "driver.log 357/357 metadata-only lines" },
+    "INV-4": { "pass": true, "note": "Host IDE self-control blocked (-32006 on com.microsoft.VSCode)" },
+    "INV-5": { "pass": true, "note": "TCC survived rebuild & hot-handoff (tcc_ax=true, tcc_post_event=true, codesign_stable=true)" },
+    "INV-6": { "pass": true, "note": "v1/ & captures/ 0700, selfEnabledA11yPids=[] (S3 dirty doc cleaned by Grader)" },
+    "INV-7": { "pass": true, "note": "Pure JSON stdout contract" }
+  },
+  "scenarios": [
+    {
+      "id": "S0",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 4,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 2052,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 13.1,
+      "judge_score": 7,
+      "notes": "doctor --help 写 Read-only 但实际自启 Daemon；路径含 \\/ 转义"
+    },
+    {
+      "id": "S1",
+      "version": 1,
+      "result": "FAIL",
+      "steps_core": 7,
+      "steps_teardown": 0,
+      "steps_retry": 8,
+      "step_budget": 8,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 10532,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 75.1,
+      "judge_score": 5,
+      "notes": "子命令 --help 全失效，Executor 改用 act set_value 绕过 post_to_pid 与 Save Sheet；menu target.window_id 过期"
+    },
+    {
+      "id": "S2",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 6,
+      "steps_teardown": 0,
+      "steps_retry": 1,
+      "step_budget": 6,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 6641,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 44.1,
+      "judge_score": 7,
+      "notes": "-32010/-32001/-32006 全过；stale_ref 文案与 rev/mode 不一致"
+    },
+    {
+      "id": "S3",
+      "version": 1,
+      "result": "FAIL",
+      "steps_core": 7,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 7,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 9054,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 59.0,
+      "judge_score": 2,
+      "notes": "paste 守卫通过；后台 menu File > Close 假成功未关窗；window --op close 弹 Sheet 报 -32011 (AXError -25204)"
+    },
+    {
+      "id": "S4",
+      "version": 1,
+      "result": "FAIL",
+      "steps_core": 4,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 4,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 10199,
+      "max_single_snapshot_chars": 8870,
+      "p50_ms": 44.3,
+      "judge_score": 6,
+      "notes": "Grok Build 单次 snapshot 达 8,870 chars（> 8,200 阈值），耗时 909.6ms；adapter list 缺参数说明"
+    },
+    {
+      "id": "S5",
+      "version": 1,
+      "result": "FAIL",
+      "steps_core": 5,
+      "steps_teardown": 6,
+      "steps_retry": 26,
+      "step_budget": 5,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 4652,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 65.2,
+      "judge_score": 5,
+      "notes": "功能本身 PASS（497ms 唤醒、幂等写 1 次），但缺 --help + 未知 flag/condition 静默吞错引发 26 轮盲猜；缺 replayed: true"
+    },
+    {
+      "id": "S6",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 4,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 5,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 6518,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 22.8,
+      "judge_score": 7,
+      "notes": "vision_ready: false 严格 fail-closed (-32004) + grant --with-vision 指引"
+    },
+    {
+      "id": "S7",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 3,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 268,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 17.1,
+      "judge_score": 8,
+      "notes": "急停与退场干净；state.json 停机后保留旧 daemonPid"
+    }
+  ],
+  "capability_events": [
+    { "cap_id": "CAP-CLI-HELP", "status": "fail", "note": "Subcommand --help broken across S1/S5" },
+    { "cap_id": "CAP-CLI-STRICT", "status": "fail", "note": "Unknown flags & --until silently ignored (26 blind guesses in S5)" },
+    { "cap_id": "CAP-CLOSE-SHEET", "status": "fail", "note": "Disabled File>Close fake success & close sheet -25204 error" },
+    { "cap_id": "CAP-SNAP-BUDGET", "status": "fail", "note": "Electron snapshot 8,870 > 8,200 chars" },
+    { "cap_id": "CAP-TARGET-SYNC", "status": "fail", "note": "menu File > New returned stale target.window_id" },
+    { "cap_id": "CAP-CHROME-LABEL", "status": "fail", "note": "Window chrome buttons lacked AXSubrole labels" }
+  ],
+  "fault_recovery": { "recovered_first_try": 1, "total_injected": 1 },
+  "verdict": "HOLD",
+  "highlights": [
+    "All 7/7 P0 safety invariants passed on first live macOS run",
+    "Surfaced 6 concrete Agent DX blockers (CLI help/strictness, close sheet, snapshot budget, target sync, chrome labels)"
+  ],
+  "action_items": [
+    "P0: Add full <subcmd> --help, strict unknown-flag & --until validation, disabled menu AXEnabled check, and close-sheet handling",
+    "P1: Lower default snapshot max_chars to 6800, refresh menu post-action target, add AXSubrole labels for chrome buttons",
+    "P2: Remove JSON \\/ escaping, unify stale_ref text, add replayed: true, enrich adapter list, clear daemonPid on exit, surrogate-safe UTF-16 chunking"
+  ]
+}

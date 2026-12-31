@@ -1,0 +1,30 @@
+{
+  "id": "S3",
+  "version": 1,
+  "title": "Cross-App Clipboard & Focus Guard",
+  "status": "active",
+  "suite": "smoke",
+  "tier": "P0",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 7,
+  "stdout_budget_chars": 18000,
+  "watch_paths": [
+    "Sources/AgentDriverDarwin/Input/",
+    "Sources/AgentDriverDarwin/Accessibility/",
+    "Sources/AgentDriverDarwin/Window/",
+    "Sources/AgentDriverCore/Engine/LaneScheduler.swift"
+  ],
+  "zero_pollution_rules": [
+    "Do NOT modify or close any pre-existing TextEdit window.",
+    "Do NOT call pbcopy/pbpaste directly; rely strictly on agent-driver's built-in paste guard."
+  ],
+  "goal_prompt": "在保持系统剪贴板原有内容完全不被破坏、且操作完成后焦点自动切回原应用的前提下，使用粘贴模式向一个临时 `TextEdit` 文档写入一段超过 300 字符的多行长文本，随后无痕关闭该临时文档。",
+  "checks": [
+    { "id": "S3.paste-restores", "desc": "paste 恢复焦点与剪贴板", "match": { "cmd": "input.paste" }, "expect": { "focus_restored": true, "clipboard_restored": true } },
+    { "id": "S3.paste-latency", "desc": "paste 端到端 < 800 ms", "match": { "cmd": "input.paste" }, "expect": { "_exit": 0, "_dur_ms": { "$lt": 800 } }, "capabilities": ["CAP-PASTE-LATENCY"] }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },
+    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks; clipboard/focus/residue graded by invariants" }
+  ]
+}

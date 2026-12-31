@@ -9,36 +9,218 @@ public struct CliArgs {
     }
 
     public var pretty: Bool {
-        raw.contains("--pretty") && !raw.contains("--compact")
+        hasFlag("--pretty") && !hasFlag("--compact")
     }
 
-    public func positional(_ index: Int) -> String? {
+    private func advancePastOption(
+        at i: Int,
+        valueFlags: Set<String> = CommandSpec.allValueFlags,
+        multiValueFlags: Set<String> = CommandSpec.allMultiValueFlags
+    ) -> Int {
+        let tok = raw[i]
+        if tok.contains("=") { return i + 1 }
+        if multiValueFlags.contains(tok) {
+            var j = i + 1
+            while j < raw.count && !raw[j].hasPrefix("--") && raw[j] != "-h" {
+                j += 1
+            }
+            return j
+        }
+        if valueFlags.contains(tok) {
+            return min(raw.count, i + 2)
+        }
+        return i + 1
+    }
+
+    public func positional(
+        _ index: Int,
+        valueFlags: Set<String> = CommandSpec.allValueFlags,
+        multiValueFlags: Set<String> = CommandSpec.allMultiValueFlags
+    ) -> String? {
         var count = 0
-        for a in raw.dropFirst() {
+        var i = 1
+        while i < raw.count {
+            let a = raw[i]
+            if a == "--" { break }
             if a == "-h" || a == "--help" {
-                if index == 0 { return a }
+                if index == 0 && count == 0 { return a }
+                i += 1
                 continue
             }
-            if a.hasPrefix("-") { continue }
+            if a.hasPrefix("-") && a != "-" {
+                i = advancePastOption(at: i, valueFlags: valueFlags, multiValueFlags: multiValueFlags)
+                continue
+            }
             if count == index { return a }
             count += 1
+            i += 1
         }
         return nil
     }
 
+    public var hasHelpFlag: Bool {
+        var i = 1
+        while i < raw.count {
+            let tok = raw[i]
+            if tok == "--" { break }
+            if tok == "-h" || tok == "--help" { return true }
+            if tok.hasPrefix("-") && tok != "-" {
+                i = advancePastOption(at: i)
+                continue
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// Strictly validates CLI options for `subcmd`, rejecting unknown options, invalid/non-finite numbers, and invalid enum values with `-32001 (config)`.
+    public func validateFlags(
+        subcmd: String,
+        valueFlags: Set<String> = [],
+        boolFlags: Set<String> = [],
+        multiValueFlags: Set<String> = [],
+        intFlags: Set<String> = [],
+        doubleFlags: Set<String> = [],
+        enumRules: [String: (allowed: [String], accepted: Set<String>)] = [:],
+        includeTarget: Bool = false,
+        includeCommon: Bool = false
+    ) throws {
+        var allowedBool: Set<String> = ["--pretty", "--compact", "--force-restart", "-h", "--help"]
+        allowedBool.formUnion(boolFlags)
+        var allowedValue: Set<String> = valueFlags
+        var allowedInts: Set<String> = intFlags
+        if includeTarget {
+            for opt in CommandSpec.targetOptionSpecs {
+                allowedValue.insert(opt.flag)
+                if opt.valueType == .int { allowedInts.insert(opt.flag) }
+            }
+        }
+        if includeCommon {
+            for opt in CommandSpec.commonOptionSpecs {
+                if opt.kind == .bool {
+                    allowedBool.insert(opt.flag)
+                } else {
+                    allowedValue.insert(opt.flag)
+                    if opt.valueType == .int { allowedInts.insert(opt.flag) }
+                }
+            }
+        }
+
+        var i = 1
+        while i < raw.count {
+            let tok = raw[i]
+            if tok == "--" { break }
+            if tok.hasPrefix("-") && tok != "-" {
+                let eqIdx = tok.firstIndex(of: "=")
+                let flagName = eqIdx.map { String(tok[..<$0]) } ?? tok
+                if multiValueFlags.contains(flagName) {
+                    if eqIdx != nil {
+                        i += 1
+                    } else {
+                        i += 1
+                        while i < raw.count && !raw[i].hasPrefix("--") && raw[i] != "-h" {
+                            i += 1
+                        }
+                    }
+                    continue
+                }
+                if allowedValue.contains(flagName) {
+                    let rawVal: String
+                    if let eq = eqIdx {
+                        rawVal = String(tok[tok.index(after: eq)...])
+                        i += 1
+                    } else {
+                        guard i + 1 < raw.count else {
+                            throw DriverError(
+                                .config,
+                                "Option '\(flagName)' for '\(subcmd)' requires a value.",
+                                hint: "Run 'agent-driver \(subcmd) --help' to see valid options."
+                            )
+                        }
+                        rawVal = raw[i + 1]
+                        i += 2
+                    }
+                    if allowedInts.contains(flagName), Int(rawVal) == nil {
+                        throw DriverError(
+                            .config,
+                            "Option '\(flagName)' for '\(subcmd)' requires an integer, got '\(rawVal)'.",
+                            hint: "Pass a valid integer for \(flagName)."
+                        )
+                    }
+                    if doubleFlags.contains(flagName) {
+                        guard let parsedDouble = Double(rawVal), parsedDouble.isFinite else {
+                            throw DriverError(
+                                .config,
+                                "Option '\(flagName)' for '\(subcmd)' requires a finite number, got '\(rawVal)'.",
+                                hint: "Pass a valid finite numeric value for \(flagName)."
+                            )
+                        }
+                    }
+                    if let rule = enumRules[flagName] {
+                        let norm = rawVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        if !rule.accepted.contains(norm) {
+                            throw DriverError(
+                                .config,
+                                "Invalid value '\(rawVal)' for '\(flagName)' in '\(subcmd)'.",
+                                hint: "Valid values for \(flagName): \(rule.allowed.joined(separator: ", "))."
+                            )
+                        }
+                    }
+                    continue
+                }
+                if allowedBool.contains(flagName) {
+                    if eqIdx != nil {
+                        throw DriverError(
+                            .config,
+                            "Flag '\(flagName)' for '\(subcmd)' does not accept a value.",
+                            hint: "Run 'agent-driver \(subcmd) --help' to see valid options."
+                        )
+                    }
+                    i += 1
+                    continue
+                }
+                throw DriverError(
+                    .config,
+                    "Unknown option '\(flagName)' for '\(subcmd)'.",
+                    hint: "Run 'agent-driver \(subcmd) --help' to see valid options."
+                )
+            }
+            i += 1
+        }
+    }
+
     public func hasFlag(_ flag: String) -> Bool {
-        raw.contains(flag)
+        var i = 1
+        while i < raw.count {
+            let tok = raw[i]
+            if tok == "--" { break }
+            if tok == flag { return true }
+            if tok.hasPrefix("-") && tok != "-" {
+                i = advancePastOption(at: i)
+                continue
+            }
+            i += 1
+        }
+        return false
     }
 
     public func value(_ flag: String) -> String? {
         let prefix = "\(flag)="
-        for (i, a) in raw.enumerated() {
-            if a.hasPrefix(prefix) {
-                return String(a.dropFirst(prefix.count))
+        var i = 1
+        while i < raw.count {
+            let tok = raw[i]
+            if tok == "--" { break }
+            if tok.hasPrefix(prefix) {
+                return String(tok.dropFirst(prefix.count))
             }
-            if a == flag, i + 1 < raw.count {
-                return raw[i + 1]
+            if tok == flag {
+                return (i + 1 < raw.count) ? raw[i + 1] : nil
             }
+            if tok.hasPrefix("-") && tok != "-" {
+                i = advancePastOption(at: i)
+                continue
+            }
+            i += 1
         }
         return nil
     }
@@ -48,18 +230,35 @@ public struct CliArgs {
     }
 
     public func doubleValue(_ flag: String) -> Double? {
-        value(flag).flatMap { Double($0) }
+        value(flag).flatMap { Double($0) }.flatMap { $0.isFinite ? $0 : nil }
     }
 
     public func multiValues(_ flag: String) -> [String] {
-        guard let idx = raw.firstIndex(of: flag) else { return [] }
-        var out: [String] = []
-        var i = idx + 1
-        while i < raw.count && !raw[i].hasPrefix("--") {
-            out.append(raw[i])
+        let prefix = "\(flag)="
+        var i = 1
+        while i < raw.count {
+            let tok = raw[i]
+            if tok == "--" { break }
+            if tok.hasPrefix(prefix) {
+                let v = String(tok.dropFirst(prefix.count))
+                return v.isEmpty ? [] : [v]
+            }
+            if tok == flag {
+                var out: [String] = []
+                var j = i + 1
+                while j < raw.count && !raw[j].hasPrefix("--") && raw[j] != "-h" {
+                    out.append(raw[j])
+                    j += 1
+                }
+                return out
+            }
+            if tok.hasPrefix("-") && tok != "-" {
+                i = advancePastOption(at: i)
+                continue
+            }
             i += 1
         }
-        return out
+        return []
     }
 
     /// Parses `--rect=x,y,w,h` (or `--rect x,y,w,h`), supporting negative multi-display coordinates.
@@ -72,10 +271,18 @@ public struct CliArgs {
         return ["x": parts[0], "y": parts[1], "w": parts[2], "h": parts[3]]
     }
 
-    public func resolveValueArg() -> String? {
+    public func resolveValueArg() throws -> String? {
         if let vf = value("--value-file") {
             let expanded = (vf as NSString).expandingTildeInPath
-            return try? String(contentsOfFile: expanded, encoding: .utf8)
+            do {
+                return try String(contentsOfFile: expanded, encoding: .utf8)
+            } catch {
+                throw DriverError(
+                    .config,
+                    "Failed to read --value-file '\(expanded)': \(error.localizedDescription)",
+                    hint: "Verify the file exists, is readable, and contains valid UTF-8 text."
+                )
+            }
         }
         if let v = value("--value") {
             if v == "-" {

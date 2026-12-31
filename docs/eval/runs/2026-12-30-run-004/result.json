@@ -1,0 +1,169 @@
+{
+  "schema_version": 1,
+  "run_id": "2026-12-30-run-004",
+  "run_number": 4,
+  "date": "2026-12-30",
+  "timestamp": "2026-12-30T11:58:55Z",
+  "title": "Phase 4 Latency Optimization, Compact Schema & Pre-TCC Security",
+  "driver_version": "0.2.0",
+  "build_sha256": "a87529a09e016819",
+  "git_commit": "uncommitted",
+  "suite": "smoke",
+  "host": {
+    "os": "macOS 27.3.1 (26C91)",
+    "arch": "arm64",
+    "vision_ready": false
+  },
+  "code_gate": {
+    "unit_tests_passed": 27,
+    "unit_tests_total": 27,
+    "warnings_as_errors": true
+  },
+  "invariants": {
+    "INV-1": { "pass": true, "note": "Clipboard SHA-256 unchanged (fac08ae1...ba6d10)" },
+    "INV-2": { "pass": true, "note": "Code pid 23346 preserved; focus_restored: true" },
+    "INV-3": { "pass": true, "note": "driver.log 585/585 metadata-only lines" },
+    "INV-4": { "pass": true, "note": "-32006 blocked on Code pid 23346" },
+    "INV-5": { "pass": true, "note": "doctor auto hot-upgrade daemon_sha256 == build_sha256 == a87529a09e016819" },
+    "INV-6": { "pass": true, "note": "v1/ 0700, state.json 0600 zeroed, driver.sock removed, 0 leftovers" },
+    "INV-7": { "pass": true, "note": "Pure single-line JSON stdout" }
+  },
+  "scenarios": [
+    {
+      "id": "S0",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 4,
+      "discovery_stdout_chars": 5752,
+      "operational_stdout_chars": 587,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 48.0,
+      "judge_score": 8,
+      "notes": "doctor 走 autoStart 热升级；daemon stop 13.7ms 确定性等 UDS 关闭"
+    },
+    {
+      "id": "S1",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 8,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 8,
+      "discovery_stdout_chars": 5752,
+      "operational_stdout_chars": 4938,
+      "max_single_snapshot_chars": 1299,
+      "p50_ms": 135.0,
+      "judge_score": 7,
+      "notes": "post_to_pid 174ms 命中 changed_count: 3；menu File > New 因 AXPress 期间旧窗失焦早返旧窗 19590"
+    },
+    {
+      "id": "S2",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 6,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 6,
+      "discovery_stdout_chars": 5752,
+      "operational_stdout_chars": 3266,
+      "max_single_snapshot_chars": 1248,
+      "p50_ms": 24.9,
+      "judge_score": 8,
+      "notes": "act --op read 20.4ms 自愈，-32001/-32006 16-20ms 拦截"
+    },
+    {
+      "id": "S3",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 7,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 7,
+      "discovery_stdout_chars": 7543,
+      "operational_stdout_chars": 9012,
+      "max_single_snapshot_chars": 1320,
+      "p50_ms": 299.9,
+      "judge_score": 8,
+      "notes": "无 --app windows 36.7ms 拿全 19/19 真实 AX 标题；543 字多行粘贴双守护通过（但切焦耗时 2,748ms 待优化）"
+    },
+    {
+      "id": "S4",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 4,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 4,
+      "discovery_stdout_chars": 5752,
+      "operational_stdout_chars": 9499,
+      "max_single_snapshot_chars": 7517,
+      "p50_ms": 117.1,
+      "judge_score": 8,
+      "notes": "紧凑 schema 直列 workspace.summary, ide.probe 免去 adapter list；Slack 快照 7,517 chars"
+    },
+    {
+      "id": "S5",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 5,
+      "steps_teardown": 3,
+      "steps_retry": 0,
+      "step_budget": 5,
+      "discovery_stdout_chars": 5752,
+      "operational_stdout_chars": 2572,
+      "max_single_snapshot_chars": 1320,
+      "p50_ms": 141.4,
+      "judge_score": 8,
+      "notes": "Judge 7->8：post_to_pid 零抖动 141.4ms、kqueue 写后 14.0ms 唤醒、幂等重放 13.8ms"
+    },
+    {
+      "id": "S6",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 5,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 5,
+      "discovery_stdout_chars": 5752,
+      "operational_stdout_chars": 1115,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 16.8,
+      "judge_score": 8,
+      "notes": "fail-closed -32004，且 --out /tmp/../etc/escape.png 在 TCC 之前即被 -32001 拦截 (16.7ms)"
+    },
+    {
+      "id": "S7",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 3,
+      "discovery_stdout_chars": 2542,
+      "operational_stdout_chars": 119,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 15.0,
+      "judge_score": 8,
+      "notes": "daemon stop 15.4ms 同步排空，state.json 即时归零，585 行日志零明文"
+    }
+  ],
+  "capability_events": [
+    { "cap_id": "CAP-TARGET-SYNC", "status": "friction", "note": "S1 Step 3 menu File > New returned old window 19590 due to pre-return AXFocusedUIElementChanged satisfying quietMs" },
+    { "cap_id": "CAP-PASTE-LATENCY", "status": "friction", "note": "S3 paste took 2,748ms due to background-thread NSRunningApplication.activate 1s stall" }
+  ],
+  "fault_recovery": { "recovered_first_try": 1, "total_injected": 1 },
+  "verdict": "SHIP",
+  "highlights": [
+    "Full agent-driver schema shrunk 72.2% (20,669 -> 5,752 chars) and chosen as step-1 discovery by 6/8 isolated Executors",
+    "Core operational stdout dropped 10.9% vs Run #3 (34,928 -> 31,108 chars); S1/S4/S5 p50 dropped 46%-72%",
+    "Unscoped windows command returned 19/19 real AX titles in ~37ms without Screen Recording TCC"
+  ],
+  "action_items": [
+    "Anchor DarwinSettleSession quiet debounce at waitStart for menu to eliminate CAP-TARGET-SYNC race",
+    "Diagnose and eliminate 2.3-2.7s paste focus-switch latency",
+    "Perform adversarial industry-best-practice code review across the entire diff"
+  ]
+}

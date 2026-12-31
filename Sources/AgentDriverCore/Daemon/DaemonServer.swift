@@ -20,14 +20,7 @@ public final class DaemonServer: DaemonLifecycleDelegate {
     private let snapshots = SnapshotEngine()
     private let idempotency = IdempotencyCache()
     private let logger = DaemonLogger(path: BuildInfo.logPath)
-    private lazy var router = RpcRouter(
-        driver: driver,
-        snapshots: snapshots,
-        lanes: lanes,
-        idempotency: idempotency,
-        logger: logger,
-        lifecycle: self
-    )
+    private let router: RpcRouter
 
     private let stateLock = NSLock()
     private var lastActivity = Date()
@@ -35,10 +28,20 @@ public final class DaemonServer: DaemonLifecycleDelegate {
     private var shutdownReason = "idle"
     private var killGeneration: Int = 0
     private var listenFd: Int32 = -1
+    private var boundSocketIdentity: (dev: dev_t, ino: ino_t)? = nil
     private var signalSources: [DispatchSourceSignal] = []
 
     public init(driver: PlatformDriver) {
         self.driver = driver
+        self.router = RpcRouter(
+            driver: driver,
+            snapshots: snapshots,
+            lanes: lanes,
+            idempotency: idempotency,
+            logger: logger,
+            lifecycle: nil
+        )
+        self.router.lifecycle = self
     }
 
     public func run(idleTimeoutSec: TimeInterval = BuildInfo.defaultIdleTimeoutSec) throws {
@@ -68,12 +71,25 @@ public final class DaemonServer: DaemonLifecycleDelegate {
             throw DriverError(.driverUnavailable, "Failed to bind Unix socket at \(sockPath) (errno=\(errno)).")
         }
         chmod(sockPath, 0o600)
+        var sockStat = stat()
+        let sockId: (dev: dev_t, ino: ino_t)? = (lstat(sockPath, &sockStat) == 0) ? (sockStat.st_dev, sockStat.st_ino) : nil
         guard Darwin.listen(fd, 64) == 0 else {
             Darwin.close(fd)
             throw DriverError(.driverUnavailable, "Failed to listen on Unix socket (errno=\(errno)).")
         }
 
-        listenFd = fd
+        stateLock.lock()
+        let alreadyShuttingDown = shuttingDown
+        if !alreadyShuttingDown {
+            listenFd = fd
+            boundSocketIdentity = sockId
+        }
+        stateLock.unlock()
+        if alreadyShuttingDown {
+            Darwin.close(fd)
+            cleanupOnExit()
+            return
+        }
         persistState()
         startIdleWatchdog(idleTimeoutSec: idleTimeoutSec)
 
@@ -95,8 +111,12 @@ public final class DaemonServer: DaemonLifecycleDelegate {
     // MARK: - DaemonLifecycleDelegate
 
     public func persistState() {
+        persistState(activePid: getpid())
+    }
+
+    private func persistState(activePid: Int32) {
         let alivePids = driver.exportSelfEnabledA11yPids().filter { Self.isProcessAlive($0) }
-        let state = DaemonPersistedState(daemonPid: getpid(), selfEnabledA11yPids: alivePids)
+        let state = DaemonPersistedState(daemonPid: activePid, selfEnabledA11yPids: alivePids)
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: URL(fileURLWithPath: BuildInfo.statePath), options: .atomic)
             chmod(BuildInfo.statePath, 0o600)
@@ -120,6 +140,7 @@ public final class DaemonServer: DaemonLifecycleDelegate {
         shutdownReason = reason
         killGeneration += 1
         let fd = listenFd
+        listenFd = -1
         stateLock.unlock()
         if fd >= 0 {
             Darwin.shutdown(fd, SHUT_RDWR)
@@ -219,23 +240,47 @@ public final class DaemonServer: DaemonLifecycleDelegate {
         signalSources.removeAll()
         driver.releaseAllHeld()
         let reason = currentShutdownReason()
+        let ownedByUs: Bool = {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: BuildInfo.statePath)),
+                  let persisted = try? JSONDecoder().decode(DaemonPersistedState.self, from: data) else {
+                return true
+            }
+            return persisted.daemonPid == getpid() || persisted.daemonPid == 0 || !Self.isProcessAlive(persisted.daemonPid)
+        }()
         if reason == "upgrade" {
-            persistState()
+            if ownedByUs { persistState() }
         } else {
             driver.restoreSelfEnabledA11y(reason: reason)
-            persistState()
+            if ownedByUs { persistState(activePid: 0) }
         }
-        if listenFd >= 0 {
-            Darwin.close(listenFd)
-            listenFd = -1
+        stateLock.lock()
+        let fd = listenFd
+        listenFd = -1
+        let expectedSock = boundSocketIdentity
+        boundSocketIdentity = nil
+        stateLock.unlock()
+        if fd >= 0 {
+            Darwin.close(fd)
         }
-        unlink(BuildInfo.socketPath)
+        // Only unlink driver.sock if its (st_dev, st_ino) still belongs to *this* daemon instance.
+        if let id = expectedSock {
+            var cur = stat()
+            if lstat(BuildInfo.socketPath, &cur) == 0 && cur.st_dev == id.dev && cur.st_ino == id.ino {
+                unlink(BuildInfo.socketPath)
+            }
+        }
     }
 
     private func startIdleWatchdog(idleTimeoutSec: TimeInterval) {
         lanes.controlQueue.async { [weak self] in
+            var tick = 0
             while let self = self, !self.isShuttingDown() {
                 Thread.sleep(forTimeInterval: 5.0)
+                tick += 1
+                if tick % 6 == 0 {
+                    self.snapshots.pruneDeadProcesses(isAlive: Self.isProcessAlive)
+                    self.lanes.pruneDeadProcesses(isAlive: Self.isProcessAlive)
+                }
                 if Date().timeIntervalSince(self.getLastActivity()) >= idleTimeoutSec {
                     self.requestShutdown(reason: "idle")
                     break

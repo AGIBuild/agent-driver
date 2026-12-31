@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "run_id": "2026-12-30-run-003",
+  "run_number": 3,
+  "date": "2026-12-30",
+  "timestamp": null,
+  "title": "Kernel Hardening & Agent Noise Reduction",
+  "driver_version": "0.2.0",
+  "build_sha256": "6825063133f4a29e",
+  "git_commit": "uncommitted",
+  "suite": "smoke",
+  "host": {
+    "os": "macOS 27.3.1 (26C91)",
+    "arch": "arm64",
+    "vision_ready": false
+  },
+  "code_gate": {
+    "unit_tests_passed": 26,
+    "unit_tests_total": 26,
+    "warnings_as_errors": true
+  },
+  "invariants": {
+    "INV-1": { "pass": true, "note": "Clipboard SHA-256 unchanged" },
+    "INV-2": { "pass": true, "note": "Zero permanent focus hijack" },
+    "INV-3": { "pass": true, "note": "driver.log 475/475 metadata-only lines (system.ping heartbeat suppressed)" },
+    "INV-4": { "pass": true, "note": "Host IDE self-control blocked (-32006)" },
+    "INV-5": { "pass": true, "note": "TCC survived rebuild & hot-handoff" },
+    "INV-6": { "pass": true, "note": "state.json zeroed {daemonPid:0, selfEnabledA11yPids:[]}" },
+    "INV-7": { "pass": true, "note": "Pure single-line JSON stdout" }
+  },
+  "scenarios": [
+    {
+      "id": "S0",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 4,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 3129,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 31.3,
+      "judge_score": 8,
+      "notes": "daemon stop 幂等返回 exit 0 (already_stopped: true)，热升级平滑"
+    },
+    {
+      "id": "S1",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 6,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 8,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 3509,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 443.5,
+      "judge_score": 8,
+      "notes": "省 1 步 + 省 44% Token：windows --app 带 AX 标题、rulermarker 折叠、input --return-diff、sheet_opened 增量 Diff、findAxWindow 竞态修复"
+    },
+    {
+      "id": "S2",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 6,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 6,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 5308,
+      "max_single_snapshot_chars": 1235,
+      "p50_ms": 32.0,
+      "judge_score": 8,
+      "notes": "单次快照降 37.5% (1,235 chars)；实机验证 act --op read 28ms 返回完整属性"
+    },
+    {
+      "id": "S3",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 7,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 7,
+      "discovery_stdout_chars": 20669,
+      "operational_stdout_chars": 3758,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 426.9,
+      "judge_score": 8,
+      "notes": "input --op paste --return-diff 一步完成；全量 schema 达 20.7 KB 需抽离共享参数压缩"
+    },
+    {
+      "id": "S4",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 4,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 9499,
+      "max_single_snapshot_chars": 7517,
+      "p50_ms": 216.6,
+      "judge_score": 8,
+      "notes": "省 1 步：workspace.summary 直出 apps、Dock 误报遮挡清零、ide.probe 附 sample_budget: 200、Slack 快照 7,517 chars"
+    },
+    {
+      "id": "S5",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 5,
+      "steps_teardown": 2,
+      "steps_retry": 0,
+      "step_budget": 5,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 2950,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 496.4,
+      "judge_score": 7,
+      "notes": "kqueue 456ms 唤醒、幂等重放 16ms；--return-diff 捕获一次后台 post_to_pid changed:0 并单步切 paste 自愈"
+    },
+    {
+      "id": "S6",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 5,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 5,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 6467,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 17.0,
+      "judge_score": 8,
+      "notes": "vision_ready: false 在 15-17ms 内 fail-closed -32004"
+    },
+    {
+      "id": "S7",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 3,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 308,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 14.4,
+      "judge_score": 8,
+      "notes": "state.json 清零、零残留进程、零 system.ping 日志噪音"
+    }
+  ],
+  "capability_events": [
+    { "cap_id": "CAP-CLI-HELP", "status": "friction", "note": "Full agent-driver schema output bloated to 20,669 chars due to duplicated target/guard options" }
+  ],
+  "fault_recovery": { "recovered_first_try": 1, "total_injected": 1 },
+  "verdict": "SHIP",
+  "highlights": [
+    "All 12 architectural optimizations + findAxWindow fade-race fix landed (26/26 unit tests PASS)",
+    "Core operational stdout dropped 12.3% vs Run #2 (-30.0% vs Run #1) and core steps dropped to 38"
+  ],
+  "action_items": [
+    "Compact full agent-driver schema from 20.7 KB to < 7 KB and add error_codes",
+    "Fix post_to_pid .hidSystemState modifier contamination + add changed_count & no_change_detected hint",
+    "Pre-arm AXObserver post-action settle to cut S1/S5 p50 latency; validate vision --out path before TCC"
+  ]
+}

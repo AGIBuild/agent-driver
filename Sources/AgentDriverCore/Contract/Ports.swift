@@ -19,6 +19,23 @@ public protocol WindowManagerPort: AnyObject {
     ) throws -> (result: [String: Any], invalidatedWindowId: Int?)
 }
 
+/// Pre-armed settle session allowing AX observers to register before a mutation runs
+/// and exit deterministically once UI events settle (eliminating late-observer stalls).
+public protocol PostActionSettleSession: AnyObject {
+    func wait(settleMs: Int, quietMs: Int, anchorAtWaitStart: Bool)
+    func cancel()
+}
+
+public extension PostActionSettleSession {
+    func wait(settleMs: Int) {
+        wait(settleMs: settleMs, quietMs: 40, anchorAtWaitStart: false)
+    }
+
+    func wait(settleMs: Int, quietMs: Int) {
+        wait(settleMs: settleMs, quietMs: quietMs, anchorAtWaitStart: false)
+    }
+}
+
 public protocol SemanticTreePort: AnyObject {
     func captureRawTree(
         target: TargetQuery,
@@ -41,6 +58,12 @@ public protocol SemanticTreePort: AnyObject {
         guards: GuardContext
     ) throws -> Bool
 
+    func readSemanticNode(
+        target: CanonicalTarget,
+        handle: AnyObject,
+        expectedRole: String
+    ) throws -> [String: Any]
+
     func invokeMenuBar(target: CanonicalTarget, path: [String]) throws -> String
 
     func waitForEvent(
@@ -53,10 +76,15 @@ public protocol SemanticTreePort: AnyObject {
         cancelFlag: () -> Bool
     ) throws -> WaitResult
 
+    func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession?
     func waitPostActionSettle(target: CanonicalTarget, settleMs: Int)
     func restoreSelfEnabledA11y(reason: String)
     func exportSelfEnabledA11yPids() -> [Int32]
     func importSelfEnabledA11yPids(_ pids: [Int32])
+}
+
+public extension SemanticTreePort {
+    func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession? { nil }
 }
 
 public protocol InputInjectorPort: AnyObject {

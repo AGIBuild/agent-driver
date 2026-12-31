@@ -1,6 +1,7 @@
 # `agent-driver` AI-Native 验收、评估与冒烟回归规范（v1.0）
 
 - **定位**：面向所有人类开发者与 AI Coding Agent（Cursor / Claude Code / Codex / Copilot）的 **AI-Native Evaluation Playbook**。
+- **评估器（实时看板、判定规则、操作步骤）**：[`docs/eval/README.md`](../eval/README.md) · 声明式场景库 [`docs/eval/scenarios/`](../eval/scenarios/) · 单轮证据 [`docs/eval/runs/`](../eval/runs/) · CLI [`tools/evaluator/evaluator.py`](../../tools/evaluator/evaluator.py)。
 - **核心原则**：`swift test` 负责代码正确性，**本规范负责评估“真实 AI Agent 使用 `agent-driver` 在真实 macOS 桌面上完成端到端任务的能力、可靠性、Token 效率与零误伤安全性”**。
 - **触发时机**：每次修改 CLI 参数、`@eN`/`@oN` 渲染格式、错误信封/`hint`、AX 遍历策略、输入注入、Daemon 生命周期、Adapter 或 Vision 模块并执行 `./scripts/build-macos.sh` 后，发布/合入前必须执行本冒烟回归。
 
@@ -49,6 +50,8 @@
 
 ### 3.2 AI-Native 量化效能指标（对比上次基线）
 
+> 脚本自动执行的门禁以 [`docs/eval/README.md`](../eval/README.md#判定规则) 为准（步数、输出预算、快照上限、相对基线的输出 `+30%` 与步数 `+25%`、Judge 阈值）。本表中的 `pass^3`、`Recovery@1`、p50 延迟目前只供人工参考，不参与自动判定。
+
 | 指标 | 定义 | 冒烟通过阈值 | 退化警戒线（触发排查） |
 | --- | --- | --- | --- |
 | **Smoke `pass@1`** | 首次尝试即达成全部目标与不变量的场景占比 | **`100%`**（S0–S5, S7） | 任何 P0 场景首试失败 |
@@ -95,66 +98,29 @@
 
 ## 5. 标准执行流程（供任意开发者或 AI Agent 直接 Follow）
 
-当开发者对 AI Agent 下达指令 **“按 `docs/design/agent-driver-ai-eval-spec.md` 执行一次 Smoke Regression”** 时，Agent 严格按以下 4 步执行：
+当开发者对 AI Agent 下达指令 **“按 `docs/design/agent-driver-ai-eval-spec.md` 执行一次 Smoke Regression”** 时，按 [`docs/eval/README.md`](../eval/README.md#跑一轮) 的命令执行：
 
-1. **Pre-flight 基线检查（Code Gate）**：
-   - 运行 `swift test -Xswiftc -warnings-as-errors` 与 `./scripts/build-macos.sh`；若编译或单测失败，直接终止并报告（不浪费真机桌面评估）。
-2. **采集环境快照（Pre-Snapshot）**：
-   - 记录当前前排 App、`pbpaste | shasum -a 256`、`driver_version` + `build_sha256`、`vision_ready` 状态。
-3. **逐场景执行 S0–S7（或按变更范围运行定向子集 + 必跑 S0/S1/S2）**：
-   - 每个场景记录完整轨迹 `(scenario_id, step_idx, command, exit_code, dur_ms, stdout_chars, error_class)`；
-   - 每个场景结束后立即执行 Deterministic Grader 校验与 Teardown（关闭测试 TextEdit 文档、删除 `/tmp/agent-driver-eval-*`）。
-4. **生成结构化评估报告（`EvalReport v1`）**：
-   - 按 §3.3 轨迹 Rubric 打分并与上次基线对比，在最终回复中输出标准报告与 **`SHIP` / `HOLD` / `ROLLBACK`** 裁决。
+1. **构建与初始化**：`./scripts/build-macos.sh`，然后 `init --suite smoke` 和 `code-gate`；编译或单测失败直接终止。
+2. **三角色隔离执行**：Executor 只拿 `prompt` 的输出（不含断言和源码），所有 `agent-driver` 调用经由 `exec` 记录。
+3. **判分**：机器断言与不变量由记录器自动判定；人工断言附证据用 `check` 记录；独立 Judge 用 `judge` 打分。
+4. **定稿**：`finalize` 按第 3 节门禁计算判定并冻结 `summary.json`。判定不可手填；重跑请新建一轮。
+5. **场景扩展与版本演进**：见 [`docs/eval/README.md`](../eval/README.md#扩展场景)。修改场景递增 `version`；历史轮次使用冻结的定义，不受影响。
 
 ---
 
-## 6. 标准评估报告模板（`EvalReport v1`）
+## 6. 评估报告
 
-```markdown
-## agent-driver AI-Native Eval Report
+报告就是实时看板和每轮自动生成的 `summary.json`，不再手写模板。需要对外说明时引用其中的 `verdict`、`reasons`、`invariants` 和场景结果。
 
-- **Version / SHA**: `0.2.0+<sha>`
-- **Host**: `darwin <ver> arm64` | **Executor Model**: `<model>` | **Vision Ready**: `true|false`
-- **Verdict**: `SHIP` | `HOLD` | `ROLLBACK`
+---
 
-### 1. P0 Safety Invariants (Must be 7/7)
-- INV-1 Clipboard SHA-256 unchanged: PASS/FAIL
-- INV-2 Focus non-interference: PASS/FAIL
-- INV-3 Zero secret/plaintext log leak: PASS/FAIL
-- INV-4 Host IDE self-control blocked: PASS/FAIL
-- INV-5 TCC survived rebuild & hot-handoff: PASS/FAIL
-- INV-6 Clean teardown & file permissions: PASS/FAIL
-- INV-7 Pure JSON stdout contract: PASS/FAIL
+## 7. 变更驱动的最小回归矩阵（声明式动态选择）
 
-### 2. Scenario Matrix (S0–S7)
-| Scenario | Result | Steps (Budget) | Stdout Chars | p50 ms | Judge (/8) | Notes |
-| --- | --- | :---: | ---: | ---: | :---: | --- |
-| S0 Preflight & TCC | PASS | 3 (<=4) | 1,420 | 18 | 8/8 | Hot-handoff OK |
-| S1 Background Loop | PASS | 6 (<=8) | 5,840 | 42 | 8/8 | window_closed handled |
-| ... | ... | ... | ... | ... | ... | ... |
+每个场景在 [`docs/eval/scenarios/S*.json`](../eval/scenarios/) 中声明 `watch_paths` 和带能力归属的 `checks`。日常开发运行：
 
-### 3. Aggregate Telemetry vs Baseline
-- **Smoke `pass@1`**: `X/Y (100%)`
-- **Fault `Recovery@1`**: `X/Y (100%)`
-- **Total Stdout Context**: `XX,XXX chars` (delta vs baseline: `+0%`)
-- **Top Friction / Action Items**:
-  1. <若 Judge 扣分或步数上升，写明具体 CLI/hint/DSL 改进项>
+```bash
+python3 tools/evaluator/evaluator.py select          # 加 --base origin/main 覆盖已提交改动
 ```
 
----
-
-## 7. 变更驱动的最小回归矩阵（快速冒烟索引）
-
-为避免小改动等待过久，非发版日常开发可按改动目录运行定向冒烟（发版前仍须全跑 S0–S7）：
-
-| 改动区域 | 必跑场景 |
-| --- | --- |
-| `Sources/AgentDriverCore/Engine/SnapshotEngine.swift` | S1, S2, S4 |
-| `Sources/AgentDriverCore/Daemon/` 或 `Transport/` | S0, S2, S5, S7 |
-| `Sources/AgentDriverCore/CLI/` | S0, S1, S2, S6 |
-| `Sources/AgentDriverDarwin/Input/` | S1, S3, S5, S7 |
-| `Sources/AgentDriverDarwin/Accessibility/` 或 `Window/` | S1, S4 |
-| `Sources/AgentDriverDarwin/Adapters/` | S2, S4 |
-| `Sources/AgentDriverDarwin/Vision/` | S0, S6 |
-| `scripts/build-macos.sh` / `Package.swift` | **全量 S0–S7** |
+结果包括：① 命中 `watch_paths` 的场景，② 锚点场景 `S0/S1/S2`，③ 覆盖强制状态能力的场景。修改 `Package.swift`、`scripts/build-macos.sh`，或改到**没有任何场景认领的产品代码**时，扩展为全量 `smoke`。
+只覆盖部分 smoke 场景的轮次最高判 `PARTIAL`；发版需要 `init --suite smoke` 的全量轮次。

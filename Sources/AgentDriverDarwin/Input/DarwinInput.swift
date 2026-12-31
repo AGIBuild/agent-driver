@@ -49,6 +49,176 @@ public final class DarwinInput {
         lock.lock(); heldKeyCodes.remove(kc); lock.unlock()
     }
 
+    private func recordMouseDown(_ btn: CGMouseButton) {
+        lock.lock(); heldMouseButtons.insert(btn); lock.unlock()
+    }
+
+    private func recordMouseUp(_ btn: CGMouseButton) {
+        lock.lock(); heldMouseButtons.remove(btn); lock.unlock()
+    }
+
+    /// Ensures `target.windowId` is live and is the app's main window before PID-scoped keyboard injection (`post_to_pid`).
+    private func ensureTargetWindowMain(target: CanonicalTarget) throws {
+        guard let wid = target.windowId, wid > 0, AXIsProcessTrusted() else { return }
+        let appEl = AXUIElementCreateApplication(target.pid)
+        AXUIElementSetMessagingTimeout(appEl, 1.0)
+        guard let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] else { return }
+
+        let readableIds = wins.compactMap { ax.axWindowId(of: $0) }
+        if !readableIds.isEmpty && !readableIds.contains(wid) {
+            throw DriverError(
+                .targetNotFound,
+                "Target window \(wid) of '\(target.name)' is no longer present in Accessibility windows; refused to send keyboard input to another window.",
+                hint: "Run 'agent-driver windows --app \"\(target.name)\"' to obtain a live --window-id."
+            )
+        }
+        guard wins.count > 1 else { return }
+
+        if let mainEl = ax.elementAttr(appEl, kAXMainWindowAttribute),
+           ax.axWindowId(of: mainEl) == wid {
+            return
+        }
+        guard let targetWin = wins.first(where: { ax.axWindowId(of: $0) == wid }) else {
+            if !readableIds.isEmpty {
+                throw DriverError(.targetNotFound, "Target window \(wid) of '\(target.name)' could not be located.")
+            }
+            return
+        }
+        _ = AXUIElementSetAttributeValue(targetWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
+        Thread.sleep(forTimeInterval: 0.04)
+
+        if let mainEl = ax.elementAttr(appEl, kAXMainWindowAttribute),
+           let currentMain = ax.axWindowId(of: mainEl),
+           currentMain != wid {
+            throw DriverError(
+                .actionFailed,
+                "Target window \(wid) is not the active main window of '\(target.name)' (main is \(currentMain)); refused to send keyboard input to the wrong window.",
+                hint: "Focus window \(wid) first with 'agent-driver window --app \"\(target.name)\" --window-id \(wid) --op focus' or use 'act --op set_value'."
+            )
+        }
+    }
+
+    /// Guards global HID pointer events against clicking out of target window bounds, off-screen,
+    /// or through into an occluding foreground window.
+    public func withUnoccludedPoint(
+        target: CanonicalTarget,
+        point: CGPoint,
+        allowFocusFallback: Bool,
+        restoreFocus: Bool,
+        ignoreHumanIdle: Bool,
+        _ body: () throws -> Void
+    ) throws -> (focusSwitched: Bool, focusRestored: Bool) {
+        try withUnoccludedPoints(
+            target: target,
+            points: [point],
+            allowFocusFallback: allowFocusFallback,
+            restoreFocus: restoreFocus,
+            ignoreHumanIdle: ignoreHumanIdle,
+            body
+        )
+    }
+
+    public func withUnoccludedPoints(
+        target: CanonicalTarget,
+        points: [CGPoint],
+        allowFocusFallback: Bool,
+        restoreFocus: Bool,
+        ignoreHumanIdle: Bool,
+        _ body: () throws -> Void
+    ) throws -> (focusSwitched: Bool, focusRestored: Bool) {
+        try enforceHumanIdleGuard(ignore: ignoreHumanIdle)
+        let wid = target.windowId ?? 0
+
+        func evaluatePoints() throws -> String? {
+            let cgList = ax.cgWindowList()
+            for pt in points {
+                switch ax.checkPointForWindow(point: pt, targetWindowId: wid, cgList: cgList) {
+                case .clear:
+                    continue
+                case .outOfBounds(let wb):
+                    throw DriverError(
+                        .config,
+                        "Target point (\(Int(pt.x)),\(Int(pt.y))) lies outside '\(target.name)' window \(wid) bounds [\(wb.x),\(wb.y),\(wb.w),\(wb.h)]; refused to inject HID event into another app.",
+                        hint: "Pass coordinates inside the target window bounds or use semantic 'act' refs."
+                    )
+                case .offScreen:
+                    throw DriverError(
+                        .actionFailed,
+                        "Target window \(wid) of '\(target.name)' is off-screen, minimized, or on another Space; refused to inject HID event.",
+                        hint: "Unminimize/focus the target window first or use semantic 'act'."
+                    )
+                case .occluded(let owner):
+                    return owner
+                }
+            }
+            return nil
+        }
+
+        guard let occluder = try evaluatePoints() else {
+            try body()
+            return (false, false)
+        }
+
+        guard allowFocusFallback else {
+            let pt = points.first ?? .zero
+            throw DriverError(
+                .actionFailed,
+                "Target point (\(Int(pt.x)),\(Int(pt.y))) in '\(target.name)' is occluded by '\(occluder)'; refused to click into another window.",
+                hint: "Focus the target window first or omit --no-focus-fallback so agent-driver can transiently raise and restore focus."
+            )
+        }
+
+        let prevFrontPid = ax.frontmostPid()
+        let focusSwitched = (prevFrontPid != target.pid)
+        if focusSwitched {
+            _ = ax.activateApp(pid: target.pid)
+        }
+        if wid > 0 {
+            let appEl = AXUIElementCreateApplication(target.pid)
+            AXUIElementSetMessagingTimeout(appEl, 1.0)
+            if let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement],
+               let targetWin = wins.first(where: { ax.axWindowId(of: $0) == wid }) {
+                _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
+                _ = AXUIElementSetAttributeValue(targetWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+            }
+        }
+        let deadline = Date().addingTimeInterval(0.8)
+        while Date() < deadline {
+            if (try? evaluatePoints()) == nil { break }
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+
+        func restoreFocusIfNeeded() -> Bool {
+            guard restoreFocus, focusSwitched, let prevPid = prevFrontPid, prevPid != target.pid else { return false }
+            guard ax.frontmostPid() == target.pid else { return false }
+            _ = ax.activateApp(pid: prevPid)
+            let restoreDeadline = Date().addingTimeInterval(0.6)
+            while Date() < restoreDeadline {
+                if ax.frontmostPid() == prevPid { break }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            return ax.frontmostPid() == prevPid
+        }
+
+        do {
+            if let stillOccludedBy = try evaluatePoints() {
+                let pt = points.first ?? .zero
+                throw DriverError(
+                    .actionFailed,
+                    "Target point (\(Int(pt.x)),\(Int(pt.y))) remained occluded by '\(stillOccludedBy)' after raising '\(target.name)'.",
+                    hint: "Move/unocclude the window or use semantic 'act --op press' instead of coordinate click."
+                )
+            }
+            try body()
+        } catch {
+            _ = restoreFocusIfNeeded()
+            throw error
+        }
+        let focusRestored = restoreFocusIfNeeded()
+        return (focusSwitched, focusRestored)
+    }
+
     public func enforceHumanIdleGuard(thresholdMs: Int = 800, maxWaitMs: Int = 2500, ignore: Bool) throws {
         if ignore { return }
         let deadline = Date().addingTimeInterval(Double(maxWaitMs) / 1000.0)
@@ -77,6 +247,7 @@ public final class DarwinInput {
             guard let text = params["text"] as? String else {
                 throw DriverError(.config, "ui.input op=type requires 'text'.")
             }
+            try ensureTargetWindowMain(target: target)
             return try postUnicodeToPid(pid: target.pid, text: text)
 
         case "paste":
@@ -86,12 +257,13 @@ public final class DarwinInput {
             guard allowFocusFallback else {
                 throw DriverError(.actionFailed, "Paste requires transient focus activation, but allow_focus_fallback=false.", hint: "Use --op type for background postToPid typing, or enable focus fallback.")
             }
-            return try pasteWithThreePointFocusGuard(targetPid: target.pid, text: text, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle)
+            return try pasteWithThreePointFocusGuard(target: target, text: text, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle)
 
         case "hotkey", "key_press":
             guard let keys = params["keys"] as? String, !keys.isEmpty else {
                 throw DriverError(.config, "ui.input op=\(op) requires 'keys'.")
             }
+            try ensureTargetWindowMain(target: target)
             return try sendKeyCombo(pid: target.pid, combo: keys)
 
         case "click_xy":
@@ -99,9 +271,11 @@ public final class DarwinInput {
                   let y = (params["y"] as? NSNumber)?.doubleValue else {
                 throw DriverError(.config, "ui.input op=click_xy requires integer 'x' and 'y'.")
             }
-            try enforceHumanIdleGuard(ignore: guards.ignoreHumanIdle)
-            try clickPoint(CGPoint(x: x, y: y), button: .left, clickCount: 1)
-            return InputOutcome(methodUsed: "cg_click_xy", focusSwitched: false, focusRestored: false, clipboardRestored: false)
+            let pt = CGPoint(x: x, y: y)
+            let focus = try withUnoccludedPoint(target: target, point: pt, allowFocusFallback: allowFocusFallback, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle) {
+                try clickPoint(pt, button: .left, clickCount: 1)
+            }
+            return InputOutcome(methodUsed: "cg_click_xy", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
 
         case "scroll_xy":
             guard let x = (params["x"] as? NSNumber)?.doubleValue,
@@ -110,10 +284,12 @@ public final class DarwinInput {
             }
             let dx = (params["dx"] as? NSNumber)?.int32Value ?? 0
             let dy = (params["dy"] as? NSNumber)?.int32Value ?? -3
-            try enforceHumanIdleGuard(ignore: guards.ignoreHumanIdle)
-            if let moveEv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left) { moveEv.post(tap: .cghidEventTap) }
-            if let scrollEv = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) { scrollEv.post(tap: .cghidEventTap) }
-            return InputOutcome(methodUsed: "cg_scroll_xy", focusSwitched: false, focusRestored: false, clipboardRestored: false)
+            let pt = CGPoint(x: x, y: y)
+            let focus = try withUnoccludedPoint(target: target, point: pt, allowFocusFallback: allowFocusFallback, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle) {
+                if let moveEv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) { moveEv.post(tap: .cghidEventTap) }
+                if let scrollEv = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) { scrollEv.post(tap: .cghidEventTap) }
+            }
+            return InputOutcome(methodUsed: "cg_scroll_xy", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
 
         case "drag_xy":
             guard let x = (params["x"] as? NSNumber)?.doubleValue,
@@ -122,40 +298,65 @@ public final class DarwinInput {
                   let dy = (params["dy"] as? NSNumber)?.doubleValue else {
                 throw DriverError(.config, "ui.input op=drag_xy requires 'x', 'y', 'dx', 'dy'.")
             }
-            try enforceHumanIdleGuard(ignore: guards.ignoreHumanIdle)
             let p0 = CGPoint(x: x, y: y)
             let p1 = CGPoint(x: x + dx, y: y + dy)
-            if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p0, mouseButton: .left) { down.post(tap: .cghidEventTap) }
-            Thread.sleep(forTimeInterval: 0.03)
-            if let drag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: p1, mouseButton: .left) { drag.post(tap: .cghidEventTap) }
-            Thread.sleep(forTimeInterval: 0.03)
-            if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p1, mouseButton: .left) { up.post(tap: .cghidEventTap) }
-            return InputOutcome(methodUsed: "cg_drag_xy", focusSwitched: false, focusRestored: false, clipboardRestored: false)
+            let focus = try withUnoccludedPoints(target: target, points: [p0, p1], allowFocusFallback: allowFocusFallback, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle) {
+                self.recordMouseDown(.left)
+                defer {
+                    if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p1, mouseButton: .left) { up.post(tap: .cghidEventTap) }
+                    self.recordMouseUp(.left)
+                }
+                if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p0, mouseButton: .left) { down.post(tap: .cghidEventTap) }
+                Thread.sleep(forTimeInterval: 0.03)
+                if let drag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: p1, mouseButton: .left) { drag.post(tap: .cghidEventTap) }
+                Thread.sleep(forTimeInterval: 0.03)
+            }
+            return InputOutcome(methodUsed: "cg_drag_xy", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
 
         default:
             throw DriverError(.config, "Unsupported ui.input op '\(op)'.")
         }
     }
 
+    /// Splits a line into bounded UTF-16 chunks without ever splitting a surrogate pair (e.g. Emoji).
+    public static func utf16Chunks(_ line: String, maxUnits: Int = 20) -> [[UInt16]] {
+        let units = Array(line.utf16)
+        guard !units.isEmpty else { return [] }
+        let limit = max(2, maxUnits)
+        var chunks: [[UInt16]] = []
+        var idx = 0
+        while idx < units.count {
+            var end = min(units.count, idx + limit)
+            if end < units.count && (0xD800...0xDBFF).contains(units[end - 1]) {
+                end -= 1
+            }
+            if end <= idx {
+                end = min(units.count, idx + 2)
+            }
+            chunks.append(Array(units[idx..<end]))
+            idx = end
+        }
+        return chunks
+    }
+
     private func postUnicodeToPid(pid: Int32, text: String) throws -> InputOutcome {
-        let src = CGEventSource(stateID: .hidSystemState)
+        let src = CGEventSource(stateID: .privateState)
         let lines = text.components(separatedBy: "\n")
         for (lineIdx, line) in lines.enumerated() {
-            let units = Array(line.utf16)
-            var idx = 0
-            while idx < units.count {
-                let end = min(units.count, idx + 20)
-                var chunk = Array(units[idx..<end])
+            let chunks = Self.utf16Chunks(line, maxUnits: 20)
+            for (chunkIdx, rawChunk) in chunks.enumerated() {
+                var chunk = rawChunk
                 guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
                       let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else {
                     throw DriverError(.actionFailed, "Failed to construct CGEvent for Unicode typing.")
                 }
+                down.flags = []
+                up.flags = []
                 down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 down.postToPid(pid)
                 up.postToPid(pid)
-                idx = end
-                if idx < units.count { Thread.sleep(forTimeInterval: 0.004) }
+                if chunkIdx + 1 < chunks.count { Thread.sleep(forTimeInterval: 0.004) }
             }
             if lineIdx + 1 < lines.count {
                 try postVirtualKeyToPid(pid: pid, keyCode: CGKeyCode(kVK_Return), flags: [])
@@ -164,7 +365,8 @@ public final class DarwinInput {
         return InputOutcome(methodUsed: "post_to_pid", focusSwitched: false, focusRestored: false, clipboardRestored: false)
     }
 
-    private func pasteWithThreePointFocusGuard(targetPid: Int32, text: String, restoreFocus: Bool, ignoreHumanIdle: Bool) throws -> InputOutcome {
+    private func pasteWithThreePointFocusGuard(target: CanonicalTarget, text: String, restoreFocus: Bool, ignoreHumanIdle: Bool) throws -> InputOutcome {
+        let targetPid = target.pid
         try enforceHumanIdleGuard(ignore: ignoreHumanIdle)
         let savedClipboard = try clipboardGuard.capture()
 
@@ -190,11 +392,45 @@ public final class DarwinInput {
             throw DriverError(.humanOverride, "Target pid \(targetPid) did not hold frontmost focus prior to paste.", hint: "Retry when user is not switching windows.")
         }
 
-        let writtenChangeCount = clipboardGuard.writeTemporaryText(text)
-        try postVirtualKeyToHid(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
-        Thread.sleep(forTimeInterval: 0.14)
+        do {
+            try ensureTargetWindowMain(target: target)
+        } catch {
+            if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.frontmostPid() == targetPid {
+                _ = ax.activateApp(pid: prevPid)
+            }
+            throw error
+        }
 
-        let clipboardRestored = clipboardGuard.restore(savedClipboard, expectedChangeCount: writtenChangeCount)
+        // Re-verify frontmost focus right before mutating clipboard & posting global Cmd+V (closes TOCTOU window).
+        guard ax.frontmostPid() == targetPid else {
+            throw DriverError(
+                .humanOverride,
+                "Target pid \(targetPid) lost frontmost focus immediately prior to paste; aborted without modifying clipboard.",
+                hint: "Retry when user is not switching windows."
+            )
+        }
+
+        let writtenChangeCount = clipboardGuard.writeTemporaryText(text)
+        var clipboardRestored = false
+        do {
+            guard ax.frontmostPid() == targetPid else {
+                throw DriverError(
+                    .humanOverride,
+                    "Target pid \(targetPid) lost frontmost focus before Cmd+V injection; clipboard restored safely.",
+                    hint: "Retry when user is not switching windows."
+                )
+            }
+            try postVirtualKeyToHid(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+            Thread.sleep(forTimeInterval: 0.14)
+        } catch {
+            _ = clipboardGuard.restore(savedClipboard, expectedChangeCount: writtenChangeCount)
+            if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.frontmostPid() == targetPid {
+                _ = ax.activateApp(pid: prevPid)
+            }
+            throw error
+        }
+
+        clipboardRestored = clipboardGuard.restore(savedClipboard, expectedChangeCount: writtenChangeCount)
 
         if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.frontmostPid() == targetPid {
             _ = ax.activateApp(pid: prevPid)
@@ -237,7 +473,7 @@ public final class DarwinInput {
     }
 
     private func postVirtualKeyToPid(pid: Int32, keyCode: CGKeyCode, flags: CGEventFlags) throws {
-        let src = CGEventSource(stateID: .hidSystemState)
+        let src = CGEventSource(stateID: .privateState)
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: false) else {
             throw DriverError(.actionFailed, "Failed to construct key CGEvent.")
@@ -251,7 +487,7 @@ public final class DarwinInput {
     }
 
     private func postVirtualKeyToHid(keyCode: CGKeyCode, flags: CGEventFlags) throws {
-        let src = CGEventSource(stateID: .hidSystemState)
+        let src = CGEventSource(stateID: .privateState)
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: false) else {
             throw DriverError(.actionFailed, "Failed to construct HID key CGEvent.")
@@ -273,9 +509,13 @@ public final class DarwinInput {
         }
         down.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
         up.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
+        recordMouseDown(button)
+        defer {
+            up.post(tap: .cghidEventTap)
+            recordMouseUp(button)
+        }
         down.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.02)
-        up.post(tap: .cghidEventTap)
     }
 
     public static func keyCodeFor(_ token: String) -> CGKeyCode? {

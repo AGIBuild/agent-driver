@@ -1,0 +1,31 @@
+{
+  "id": "S5",
+  "version": 1,
+  "title": "kqueue File Wait & Idempotency Deduplication",
+  "status": "active",
+  "suite": "smoke",
+  "tier": "P0",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 5,
+  "stdout_budget_chars": 12000,
+  "watch_paths": [
+    "Sources/AgentDriverCore/Engine/IdempotencyCache.swift",
+    "Sources/AgentDriverCore/Daemon/",
+    "Sources/AgentDriverDarwin/Events/",
+    "Sources/AgentDriverDarwin/Input/"
+  ],
+  "zero_pollution_rules": [
+    "Do NOT modify or close any pre-existing TextEdit window.",
+    "Clean up temporary TextEdit document and /tmp/agent-driver-eval-watch.txt after verification."
+  ],
+  "goal_prompt": "对 `/tmp/agent-driver-eval-watch.txt` 启动事件驱动等待，由外部在 500ms 后追加一行内容并验证极速唤醒；另外对同一临时 `TextEdit` 文档使用相同的 `idempotency_key` 连续发送两次相同输入，验证只实际写入一次。",
+  "checks": [
+    { "id": "S5.file-wake", "desc": "文件变更 < 2000 ms 唤醒", "match": { "cmd": "wait.file_change" }, "expect": { "matched": true, "elapsed_ms": { "$lt": 2000 } } },
+    { "id": "S5.replayed", "desc": "相同 idempotency_key 第二次返回 replayed", "match": { "cmd": "input.*" }, "mode": "any", "expect": { "replayed": true } },
+    { "id": "S5.single-write", "desc": "文档中只出现一份输入内容", "manual": true }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },
+    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" }
+  ]
+}

@@ -49,10 +49,12 @@ public final class DarwinAdapterRegistry {
         register(AdapterDescriptor(
             name: "workspace.summary",
             summary: "Read-only multi-display workspace inventory (displays, frontmost app, window occlusion counts, idle ms).",
-            isMutating: false
+            isMutating: false,
+            requiresTarget: false,
+            usage: "agent-driver adapter exec --name workspace.summary"
         )) { [unowned self] _, _, _, _ in
             let apps = try self.appWindows.listApps(runningOnly: true)
-            let windows = try self.appWindows.listWindows(target: nil)
+            let windows = try self.appWindows.listWindows(target: nil, enrichAxTitles: false)
             let frontApp = apps.first(where: { $0.frontmost })
 
             var displayIds = [CGDirectDisplayID](repeating: 0, count: 16)
@@ -68,12 +70,25 @@ public final class DarwinAdapterRegistry {
                 ]
             }
 
+            let activeApps: [[String: Any]] = apps
+                .filter { $0.windowCount > 0 || $0.frontmost }
+                .map {
+                    [
+                        "name": $0.name,
+                        "bundle_id": $0.bundleId,
+                        "pid": Int($0.pid),
+                        "window_count": $0.windowCount,
+                        "frontmost": $0.frontmost
+                    ]
+                }
+
             return [
                 "displays": displays,
                 "running_gui_apps": apps.count,
                 "visible_windows": windows.count,
                 "occluded_windows": windows.filter { $0.occlusionRatio >= 0.5 }.count,
                 "frontmost_app": frontApp?.toDict() ?? NSNull(),
+                "apps": activeApps,
                 "human_idle_ms": self.sessionGuard.humanIdleMs(),
                 "permissions": self.sessionGuard.permissionStatus().toDict()
             ]
@@ -82,23 +97,38 @@ public final class DarwinAdapterRegistry {
         register(AdapterDescriptor(
             name: "ide.probe",
             summary: "Read-only IDE/Electron accessibility & window readiness probe for upper-layer orchestrators.",
-            isMutating: false
-        )) { [unowned self] target, _, _, _ in
+            isMutating: false,
+            requiresTarget: true,
+            usage: "agent-driver adapter exec --name ide.probe --app <name|bundle_id>"
+        )) { [unowned self] target, _, _, guards in
             guard let tq = target else {
                 throw DriverError(.config, "ide.probe requires a target (--app <name|bundle_id> or --pid <pid>).")
             }
             let (resolved, winInfo) = try self.appWindows.resolveWindow(tq)
             let appEl = AXUIElementCreateApplication(resolved.pid)
             AXUIElementSetMessagingTimeout(appEl, 1.0)
-            self.ax.ensureEnhancedA11yIfNeeded(pid: resolved.pid, appEl: appEl, bundleId: resolved.bundleId)
+            self.ax.ensureEnhancedA11yIfNeeded(
+                pid: resolved.pid,
+                appEl: appEl,
+                bundleId: resolved.bundleId,
+                appPath: resolved.appPath,
+                keepA11y: guards.keepA11y
+            )
 
+            let sampleBudget = 200
             var exposedChildren = 0
             var axTitle = winInfo.title
             if let axWin = self.appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
-                let raw = self.ax.captureSemanticTree(
+                var raw = self.ax.captureSemanticTree(
                     rootEl: axWin, target: resolved, windowState: winInfo.state, offset: 0,
-                    visitBudget: 200, maxDepth: 8, includeBounds: false
+                    visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
                 )
+                if raw.visitedNodes <= 7 && self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y) {
+                    raw = self.ax.captureSemanticTree(
+                        rootEl: axWin, target: resolved, windowState: winInfo.state, offset: 0,
+                        visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
+                    )
+                }
                 exposedChildren = raw.visitedNodes
                 if axTitle.isEmpty { axTitle = self.ax.stringAttr(axWin, kAXTitleAttribute) ?? "" }
             }
@@ -111,6 +141,7 @@ public final class DarwinAdapterRegistry {
                 "bounds": winInfo.bounds.toDict(),
                 "display_id": winInfo.displayId,
                 "sampled_ax_nodes": exposedChildren,
+                "sample_budget": sampleBudget,
                 "ax_blind_suspected": exposedChildren <= 7,
                 "self_enabled_a11y": self.ax.exportSelfEnabledPids().contains(resolved.pid),
                 "recommended_tier": exposedChildren <= 7 ? "vision_ocr" : "ax_semantic"

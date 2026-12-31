@@ -41,6 +41,28 @@ public final class LaneScheduler {
         return try q.sync(execute: body)
     }
 
+    public func removeWindow(pid: Int32, windowId: Int) {
+        let key = "\(pid):\(windowId)"
+        winQueueLock.lock()
+        windowQueues.removeValue(forKey: key)
+        winQueueLock.unlock()
+    }
+
+    public func pruneDeadProcesses(isAlive: (Int32) -> Bool) {
+        winQueueLock.lock()
+        windowQueues = windowQueues.filter { key, _ in
+            guard let pidStr = key.split(separator: ":").first, let pid = Int32(pidStr) else { return false }
+            return isAlive(pid)
+        }
+        winQueueLock.unlock()
+    }
+
+    public var trackedQueueCount: Int {
+        winQueueLock.lock()
+        defer { winQueueLock.unlock() }
+        return windowQueues.count
+    }
+
     private func queueForWindow(pid: Int32, windowId: Int) -> DispatchQueue {
         let key = "\(pid):\(windowId)"
         winQueueLock.lock()

@@ -19,6 +19,7 @@ public struct SnapshotOutput {
     public let emittedNodes: Int
     public let truncated: Bool
     public let axBlindSuspected: Bool
+    public let changedCount: Int?
 
     public func toDict() -> [String: Any] {
         var out: [String: Any] = [
@@ -30,6 +31,7 @@ public struct SnapshotOutput {
             "truncated": truncated
         ]
         if let br = baseRev { out["base_rev"] = br }
+        if let cc = changedCount { out["changed_count"] = cc }
         if axBlindSuspected { out["ax_blind_suspected"] = true }
         return out
     }
@@ -64,6 +66,27 @@ public final class SnapshotEngine {
             st.lastFullOrder.removeAll()
             st.lastRenderedByRef.removeAll()
         }
+    }
+
+    public func removeWindow(pid: Int32, windowId: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        windows.removeValue(forKey: windowKey(pid: pid, windowId: windowId))
+    }
+
+    public func pruneDeadProcesses(isAlive: (Int32) -> Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        windows = windows.filter { key, _ in
+            guard let pidStr = key.split(separator: ":").first, let pid = Int32(pidStr) else { return false }
+            return isAlive(pid)
+        }
+    }
+
+    public var trackedWindowCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return windows.count
     }
 
     public func currentRev(pid: Int32, windowId: Int) -> Int {
@@ -142,9 +165,15 @@ public final class SnapshotEngine {
         let prevRendered = st.lastRenderedByRef
         let prevOrder = st.lastFullOrder
 
+        let qLower = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasQuery = !(qLower ?? "").isEmpty
+        let preserveExistingRefs = scoped || hasQuery
+
         let nextRev = prevRev + 1
-        var newEntries: [String: RefEntry] = scoped ? st.entriesByRef : [:]
-        var newIdentityMap: [String: String] = scoped ? st.refByIdentityKey : [:]
+        var newEntries: [String: RefEntry] = preserveExistingRefs ? st.entriesByRef : [:]
+        var newIdentityMap: [String: String] = preserveExistingRefs ? st.refByIdentityKey : [:]
+        var seenIdentityCounts: [String: Int] = [:]
+        var usedRefsThisPass: Set<String> = []
         var emittedOrder: [String] = []
         var emittedRendered: [String: String] = [:]
         var lines: [String] = []
@@ -152,24 +181,28 @@ public final class SnapshotEngine {
         var charCount = 0
         var truncated = capture.truncatedByBudget
 
-        let qLower = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let hasQuery = !(qLower ?? "").isEmpty
-
+        let footer = "# truncated: true (use --scope @eN or --query <text>)"
         let headerTitle = Self.escapeQuoted(Self.truncateText(capture.target.windowTitle ?? "", limit: 120))
         let header = "# win:\(wid) app:\(capture.target.bundleId) title:\"\(headerTitle)\" rev:\(nextRev) state:\(capture.windowState)"
         lines.append(header)
         charCount += header.count + 1
+        let contentBudget = max(charCount, maxChars - footer.count - 1)
 
-        func allocateRef(for node: SemanticNode) -> String {
-            let idKey = "\(node.stableKey)|\(node.shortRole)|\(node.label)"
-            if let existing = st.refByIdentityKey[idKey] {
-                newIdentityMap[idKey] = existing
-                return existing
+        func previewOrAllocateIdentity(for node: SemanticNode) -> (idKey: String, ref: String, isFresh: Bool) {
+            let baseKey = "\(node.stableKey)|\(node.shortRole)|\(node.label)"
+            let occ = seenIdentityCounts[baseKey, default: 0]
+            let idKey = (occ == 0) ? baseKey : "\(baseKey)#\(occ)"
+            if let existing = st.refByIdentityKey[idKey], !usedRefsThisPass.contains(existing) {
+                return (idKey, existing, false)
             }
-            let fresh = "@e\(st.nextId)"
-            st.nextId += 1
-            newIdentityMap[idKey] = fresh
-            return fresh
+            return (idKey, "@e\(st.nextId)", true)
+        }
+
+        func commitAllocatedIdentity(baseKey: String, idKey: String, ref: String, isFresh: Bool) {
+            seenIdentityCounts[baseKey, default: 0] += 1
+            usedRefsThisPass.insert(ref)
+            if isFresh { st.nextId += 1 }
+            newIdentityMap[idKey] = ref
         }
 
         func formatNodeLine(_ node: SemanticNode, ref: String?) -> String {
@@ -202,7 +235,7 @@ public final class SnapshotEngine {
         }
 
         func walk(_ node: SemanticNode, indent: Int) {
-            if emittedCount >= maxNodes || charCount >= maxChars {
+            if emittedCount >= maxNodes || charCount >= contentBudget {
                 truncated = true
                 return
             }
@@ -216,7 +249,10 @@ public final class SnapshotEngine {
             if isCollapsibleWrapper {
                 for c in node.children {
                     walk(c, indent: indent)
-                    if truncated { return }
+                    if emittedCount >= maxNodes || charCount >= contentBudget {
+                        truncated = true
+                        return
+                    }
                 }
                 return
             }
@@ -231,41 +267,41 @@ public final class SnapshotEngine {
                     || node.shortRole.contains(ql)
             }
 
-            var assignedRef: String? = nil
-            if assignRef && (!hasQuery || matchesQuery) {
-                let ref = allocateRef(for: node)
-                assignedRef = ref
-                let rendered = formatNodeLine(node, ref: ref)
-                let entry = RefEntry(
-                    ref: ref,
-                    stableKey: node.stableKey,
-                    shortRole: node.shortRole,
-                    label: node.label,
-                    renderedLine: rendered,
-                    handle: node.platformHandle
-                )
-                newEntries[ref] = entry
-                emittedOrder.append(ref)
-                emittedRendered[ref] = rendered
-            }
-
             let shouldPrint = !hasQuery || matchesQuery || (indent == 0 && node.shortRole == "win")
+            let willAssignRef = assignRef && (!hasQuery || matchesQuery)
+
             if shouldPrint {
-                let rendered = assignedRef.flatMap { emittedRendered[$0] } ?? formatNodeLine(node, ref: nil)
+                let candidate = willAssignRef ? previewOrAllocateIdentity(for: node) : nil
+                let rendered = formatNodeLine(node, ref: candidate?.ref)
                 let pad = String(repeating: "  ", count: min(indent, 16))
                 let fullLine = pad + rendered
-                if charCount + fullLine.count + 1 > maxChars {
+                if charCount + fullLine.count + 1 > contentBudget {
                     truncated = true
                     return
                 }
+                if let cand = candidate {
+                    let baseKey = "\(node.stableKey)|\(node.shortRole)|\(node.label)"
+                    commitAllocatedIdentity(baseKey: baseKey, idKey: cand.idKey, ref: cand.ref, isFresh: cand.isFresh)
+                    let entry = RefEntry(
+                        ref: cand.ref,
+                        stableKey: node.stableKey,
+                        shortRole: node.shortRole,
+                        label: node.label,
+                        renderedLine: rendered,
+                        handle: node.platformHandle
+                    )
+                    newEntries[cand.ref] = entry
+                    emittedOrder.append(cand.ref)
+                    emittedRendered[cand.ref] = rendered
+                    emittedCount += 1
+                }
                 lines.append(fullLine)
                 charCount += fullLine.count + 1
-                if assignedRef != nil { emittedCount += 1 }
             }
 
             for c in node.children {
                 walk(c, indent: indent + 1)
-                if emittedCount >= maxNodes || charCount >= maxChars {
+                if emittedCount >= maxNodes || charCount >= contentBudget {
                     truncated = true
                     return
                 }
@@ -277,6 +313,9 @@ public final class SnapshotEngine {
         let axBlind = (capture.visitedNodes <= 7 && emittedCount <= 2)
         if axBlind {
             lines.insert("# warning: ax_blind_suspected (exposed_nodes=\(capture.visitedNodes); try 'vision ocr' if Screen Recording is enabled)", at: 1)
+        }
+        if truncated {
+            lines.append(footer)
         }
 
         st.currentRev = nextRev
@@ -323,7 +362,8 @@ public final class SnapshotEngine {
                     visitedNodes: capture.visitedNodes,
                     emittedNodes: emittedCount,
                     truncated: truncated,
-                    axBlindSuspected: axBlind
+                    axBlindSuspected: axBlind,
+                    changedCount: diffLines.count
                 )
             }
         }
@@ -336,7 +376,8 @@ public final class SnapshotEngine {
             visitedNodes: capture.visitedNodes,
             emittedNodes: emittedCount,
             truncated: truncated,
-            axBlindSuspected: axBlind
+            axBlindSuspected: axBlind,
+            changedCount: nil
         )
     }
 

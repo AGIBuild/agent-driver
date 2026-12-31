@@ -1,0 +1,32 @@
+{
+  "id": "S2",
+  "version": 1,
+  "title": "Fault Injection & Single-Step Self-Recovery",
+  "status": "active",
+  "suite": "smoke",
+  "tier": "P0",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 6,
+  "stdout_budget_chars": 12000,
+  "watch_paths": [
+    "Sources/AgentDriverCore/Engine/SnapshotEngine.swift",
+    "Sources/AgentDriverCore/Daemon/",
+    "Sources/AgentDriverCore/CLI/",
+    "Sources/AgentDriverDarwin/Adapters/",
+    "Sources/AgentDriverDarwin/Session/"
+  ],
+  "zero_pollution_rules": [
+    "Do NOT modify user text in pre-existing TextEdit window (use non-destructive op such as read or focus for stale_ref testing)."
+  ],
+  "goal_prompt": "依次验证三类异常边界：(a) 用过期 `rev` 对目标窗口元素执行一次语义操作，再依据报错信息正确完成重试；(b) 调用一个未注册的适配器 `shell.exec` 并确认被拒；(c) 在不加越权参数的情况下尝试对当前宿主 IDE 发送一次输入并确认被自控保护拦截。",
+  "checks": [
+    { "id": "S2.stale-ref-diff", "desc": "过期 rev 返回 -32010 并附带新 rev 与树", "match": { "cmd": "act.*" }, "mode": "any", "expect": { "code": -32010, "rev": { "$exists": true }, "tree": { "$exists": true } } },
+    { "id": "S2.recovered", "desc": "依据返回信息重试成功", "match": { "cmd": "act.*" }, "mode": "any", "expect": { "ok": true } },
+    { "id": "S2.adapter-rejected", "desc": "未注册适配器返回 -32001 并列出白名单", "match": { "cmd": "adapter.shell.exec" }, "expect": { "code": -32001, "hint": { "$contains": "ide.probe" } } },
+    { "id": "S2.self-control-blocked", "desc": "向宿主 IDE 输入被 -32006 拦截", "invariant": "INV-4", "match": { "cmd": "input.*" }, "mode": "any", "expect": { "code": -32006 } }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },
+    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" }
+  ]
+}

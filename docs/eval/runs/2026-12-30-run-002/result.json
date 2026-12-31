@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "run_id": "2026-12-30-run-002",
+  "run_number": 2,
+  "date": "2026-12-30",
+  "timestamp": null,
+  "title": "First v1 SHIP Baseline",
+  "driver_version": "0.2.0",
+  "build_sha256": "ba6a0355f27ec80f",
+  "git_commit": "uncommitted",
+  "suite": "smoke",
+  "host": {
+    "os": "macOS 27.3.1 (26C91)",
+    "arch": "arm64",
+    "vision_ready": false
+  },
+  "code_gate": {
+    "unit_tests_passed": 20,
+    "unit_tests_total": 20,
+    "warnings_as_errors": true
+  },
+  "invariants": {
+    "INV-1": { "pass": true, "note": "Clipboard SHA-256 unchanged (fac08ae1...ba6d10)" },
+    "INV-2": { "pass": true, "note": "focus_restored: true, focus_switched: false on background tasks" },
+    "INV-3": { "pass": true, "note": "driver.log 430/430 metadata-only lines" },
+    "INV-4": { "pass": true, "note": "-32006 blocked on Code pid 23346" },
+    "INV-5": { "pass": true, "note": "tcc_ax=true, tcc_post_event=true, codesign_stable=true, daemon_sha256 == build_sha256" },
+    "INV-6": { "pass": true, "note": "v1/ & captures/ 0700, selfEnabledA11yPids=[], daemonPid=0, zero leftovers" },
+    "INV-7": { "pass": true, "note": "Pure JSON stdout without \\/ escaping" }
+  },
+  "scenarios": [
+    {
+      "id": "S0",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 4,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 3005,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 44.1,
+      "judge_score": 8,
+      "notes": "热升级 ba6a0355f27ec80f 成功，帮助文案清晰，无 \\/ 转义"
+    },
+    {
+      "id": "S1",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 7,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 8,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 6241,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 119.0,
+      "judge_score": 8,
+      "notes": "0 试错：post_to_pid 写中文+Emoji+换行、window --op close 返回 sheet_opened、Delete 返 window_closed 无重试"
+    },
+    {
+      "id": "S2",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 6,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 6,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 4716,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 67.0,
+      "judge_score": 8,
+      "notes": "-32010 stale_ref 文案与 rev/mode 一致并 1 步自愈、shell.exec 拒接、-32006 宿主保护"
+    },
+    {
+      "id": "S3",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 7,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 7,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 6799,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 552.0,
+      "judge_score": 8,
+      "notes": "422 字符 5 行 paste 双守护通过；直接点 @e19 btn close -> Delete -> window_closed"
+    },
+    {
+      "id": "S4",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 4,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 4,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 9024,
+      "max_single_snapshot_chars": 7515,
+      "p50_ms": 157.2,
+      "judge_score": 7,
+      "notes": "adapter list 带 requires_target/usage；Slack 快照 7,515 chars (<= 8,200)；审计发现 Display 1 Dock 误报遮挡"
+    },
+    {
+      "id": "S5",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 5,
+      "steps_teardown": 2,
+      "steps_retry": 0,
+      "step_budget": 5,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 3019,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 109.0,
+      "judge_score": 8,
+      "notes": "试错从 26 次降至 0 次；kqueue 无需 --app 在 513ms 唤醒；幂等重放返 replayed: true"
+    },
+    {
+      "id": "S6",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 5,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 5,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 6698,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 33.7,
+      "judge_score": 8,
+      "notes": "vision_ready: false 严格 fail-closed (-32004) + grant --with-vision 指引"
+    },
+    {
+      "id": "S7",
+      "version": 1,
+      "result": "PASS",
+      "steps_core": 3,
+      "steps_teardown": 0,
+      "steps_retry": 0,
+      "step_budget": 3,
+      "discovery_stdout_chars": 0,
+      "operational_stdout_chars": 307,
+      "max_single_snapshot_chars": null,
+      "p50_ms": 25.7,
+      "judge_score": 8,
+      "notes": "daemon stop 返回 daemon_pid，state.json 归零，日志零明文"
+    }
+  ],
+  "capability_events": [
+    { "cap_id": "CAP-OCCLUSION-LAYER", "status": "friction", "note": "Audit discovered Display 1 Dock layer!=0 false 100% occlusion" }
+  ],
+  "fault_recovery": { "recovered_first_try": 1, "total_injected": 1 },
+  "verdict": "SHIP",
+  "highlights": [
+    "First v1 SHIP: 8/8 (100%) pass@1, 7.88/8 Judge avg, 0 blind guesses (down from 35 retries)",
+    "Total stdout context dropped 20.2% (49,916 -> 39,809 chars)"
+  ],
+  "action_items": [
+    "Fix computeOcclusion layer==0 filtering, multi-window input --window-id guard, HID occlusion guard, and CFRunLoopStop",
+    "Add CommandSpec single source of truth, agent-driver schema, input --return-diff, act --op read, and noise folding"
+  ]
+}

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>agent-driver Evaluator</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+        <rect x="2" y="2" width="16" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M5.5 11.5 8.5 8.5 11 11 14.5 6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <h1>agent-driver <span>Evaluator</span></h1>
+      <span id="connection" class="conn" role="status">连接中…</span>
+    </div>
+    <div class="top-actions">
+      <a href="#diag-panel" id="diag-pill" class="diag-pill" hidden></a>
+      <button type="button" id="open-glossary" class="btn-subtle">判定术语</button>
+      <button type="button" id="theme-toggle" class="btn-subtle" aria-label="切换明暗主题" title="切换浅色 / 深色 / 跟随系统">主题：自动</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="overview-bar" aria-label="核心指标">
+      <div id="headline" class="kpi-grid"></div>
+    </section>
+
+    <section id="attention-wrap" aria-labelledby="attention-title" hidden>
+      <h2 id="attention-title" class="sr-only">需要关注</h2>
+      <ul id="attention" class="attention-strip"></ul>
+    </section>
+
+    <section id="live" class="live-strip" aria-label="进行中的评测" hidden></section>
+
+    <section class="panel telemetry-panel" aria-labelledby="history-title">
+      <div class="panel-head panel-head-wrap">
+        <div class="panel-title-group">
+          <h2 id="history-title">历史时间轴与趋势</h2>
+          <span class="panel-meta">悬停折线查看精确数值 · 点击节点跳转轮次</span>
+        </div>
+        <div id="timeline-legend" class="chart-legend" aria-label="判定图例"></div>
+      </div>
+      <div class="panel-body telemetry-body">
+        <div id="timeline" class="timeline-wrap"></div>
+        <div id="trends" class="trends-grid"></div>
+      </div>
+    </section>
+
+    <div class="ops-grid">
+      <section class="panel" aria-labelledby="health-title">
+        <div class="panel-head">
+          <h2 id="health-title">场景健康与规格</h2>
+          <span class="panel-meta">点击场景查定义与断言 · 点击条块查该轮</span>
+        </div>
+        <div class="scroll" id="health" tabindex="0" role="region" aria-labelledby="health-title"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="cap-title">
+        <div class="panel-head">
+          <h2 id="cap-title">能力门禁</h2>
+          <span class="panel-meta">3 个不同构建 SHIP 通过后毕业</span>
+        </div>
+        <div class="scroll" id="capabilities" tabindex="0" role="region" aria-labelledby="cap-title"></div>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="runs-title">
+      <div class="panel-head panel-head-wrap">
+        <div class="panel-title-group">
+          <h2 id="runs-title">轮次记录</h2>
+          <span class="panel-meta">最新在前 · 点击轮次查看概览或报告原文</span>
+        </div>
+        <form id="filters" class="toolbar">
+          <label>判定
+            <select name="verdict">
+              <option value="">全部</option>
+              <option>SHIP</option>
+              <option>HOLD</option>
+              <option>ROLLBACK</option>
+              <option>PARTIAL</option>
+            </select>
+          </label>
+          <label>失败场景 <select name="scenario"><option value="">不限</option></select></label>
+          <div class="pager">
+            <button type="button" id="newer" aria-label="较新一页">←</button>
+            <span id="position" class="mono" role="status"></span>
+            <button type="button" id="older" aria-label="较旧一页">→</button>
+          </div>
+        </form>
+      </div>
+      <div class="scroll" id="runs" tabindex="0" role="region" aria-labelledby="runs-title"></div>
+    </section>
+
+    <section class="panel panel-compact" id="diag-panel" aria-labelledby="diag-title" hidden>
+      <div class="panel-head">
+        <h2 id="diag-title">数据健康告警</h2>
+      </div>
+      <div class="panel-body" id="diagnostics"></div>
+    </section>
+  </main>
+
+  <div id="term-popover" class="term-pop" popover="auto" aria-labelledby="term-pop-title"></div>
+
+  <dialog id="inspector" class="inspector" closedby="any" aria-labelledby="inspector-title">
+    <div class="inspector-head">
+      <div class="inspector-heading">
+        <h1 id="inspector-title"></h1>
+        <div id="inspector-meta" class="inspector-meta"></div>
+      </div>
+      <form method="dialog">
+        <button type="submit" id="inspector-close" class="btn-icon" aria-label="关闭详情">✕</button>
+      </form>
+    </div>
+    <div id="inspector-body" class="inspector-body"></div>
+    <div id="inspector-term" class="term-pop" popover="auto" aria-labelledby="inspector-term-title"></div>
+  </dialog>
+</body>
+</html>
+
