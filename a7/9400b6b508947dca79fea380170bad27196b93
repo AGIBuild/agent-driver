@@ -1,0 +1,772 @@
+Sources/AgentDriverDarwin/Adapters/DarwinAdapterRegistry.swift
+  s_2b0fb9ded4b56a::t_5bdf1f6b4954ff 209-212,222-225
+  s_5bd8aed1abac2e::t_8fbbff5cbabead 129-133,135-145,213-218,226-229,231
+  s_2b0fb9ded4b56a::t_560d068aad0758 167-208,219-221,230,232-278
+docs/eval/scenarios/S3-clipboard-focus-guard.json
+  s_2b0fb9ded4b56a::t_8ab37bb4d117dc 21,23-24
+.github/skills/run-eval/SKILL.md
+  s_2b0fb9ded4b56a::t_65aa168231b142 1-34,36-69
+  s_5bd8aed1abac2e::t_d42c8cda2f4524 35
+tools/evaluator/web/app.js
+  s_2b0fb9ded4b56a::t_6fe26bdcd2e8f7 712,727-728,740,745,755-756,801,808,822,832-833,859,882,893
+  s_2b0fb9ded4b56a::t_80081b03428995 382,384-385,387-391,393,396,399,401,410,413-418,423-424,430,435,442,448,453,456,470,473,477,488-489,494,507-508,520,524-526,536,548,553-556,558,561,564-566,578,587,590-591,598,606-608,611,624-625,629,631-633,686
+  s_2b0fb9ded4b56a::t_75019cb2a66cb1 52-60,383,491-493,495-496,518,661
+  s_2b0fb9ded4b56a::t_497b0161a71eae 923,939,1007-1008,1033
+  s_2b0fb9ded4b56a::t_db07a3273eb2ca 1064,1067,1070-1071,1073-1074,1076-1077,1079-1080,1082-1083,1098,1101,1108,1117,1121,1125,1136,1141,1157,1159,1163,1173,1176,1197,1209,1227,1233,1235,1249,1275,1283,1287,1316-1318
+  s_2b0fb9ded4b56a::t_c4f7b4c7894ded 1230,1242
+  s_2b0fb9ded4b56a::t_f496fad342f8e0 12-15,51,87,89,95,99,109,148,151,153,155,165,233,320
+docs/eval/scenarios/S1-background-loop.json
+  s_2b0fb9ded4b56a::t_bc261b7f616d52 24,26-31
+docs/eval/runs/2026-12-31-run-007/summary.json
+  s_5bd8aed1abac2e::t_3f2bce97ea3ab9 1-997
+docs/eval/runs/2026-12-30-run-004/report.md
+  s_2b0fb9ded4b56a::t_ea5636381940ad 24-31
+Sources/AgentDriverDarwin/Window/DarwinAppWindowService.swift
+  s_2b0fb9ded4b56a::t_bbc2778321947d 5,18-49,51,80-82,88
+  s_5bd8aed1abac2e::t_d15d98962ac334 337-346,395-399
+  s_5bd8aed1abac2e::t_d9e66e7f9662fc 254-255
+  s_2b0fb9ded4b56a::t_a1bf2ab5e9a883 89
+docs/eval/scenarios/S2-fault-injection.json
+  s_2b0fb9ded4b56a::t_7d34936a15554a 21,23-26
+Sources/AgentDriverCore/Contract/Models.swift
+  s_5bd8aed1abac2e::t_6d3079919a0ad5 510,512,519,523,531-534,568-569,575-583,585-586,596-597
+  s_2b0fb9ded4b56a::t_e85da3cec27832 357,374,390
+tools/evaluator/evalkit/gates.py
+  s_2b0fb9ded4b56a::t_74296b6197eef7 55,57-58
+docs/eval/runs/2026-12-30-run-003/result.json
+  s_2b0fb9ded4b56a::t_bd91b6e8e496e9 120,135
+  s_2b0fb9ded4b56a::t_277086aa8e1cfe 150
+  s_2b0fb9ded4b56a::t_900528d84bf2dd 90,105
+  s_2b0fb9ded4b56a::t_9f57db3d172926 45,60,75
+docs/eval/scenarios/S4-multidisplay-electron.json
+  s_2b0fb9ded4b56a::t_7f81616fc2d17c 20,22-25
+schemas/rpc-v1.json
+  s_5bd8aed1abac2e::t_c64e3805de72f6 89-90,101,105-106
+  s_2b0fb9ded4b56a::t_01dd8b14d801fb 74
+docs/eval/runs/2026-12-30-run-005/report.md
+  s_2b0fb9ded4b56a::t_85f48240a7ac3a 24-31
+tools/evaluator/evalkit/fixtures.py
+  s_5bd8aed1abac2e::t_a3522c697dd280 35,47
+  s_5bd8aed1abac2e::t_6d80bba9af2082 298-363,367,369-375,380,409-456,502-515,539-558,571
+  s_2b0fb9ded4b56a::t_fcbd74af985e56 1-27,30,123-135,137-151,154-297,364-366,368,376-379,457-501,516-538,559-570,572-593
+  s_5bd8aed1abac2e::t_aaad6372eed144 85
+  s_5bd8aed1abac2e::t_3cca8bf4c5ee3f 78,86-88,97,106,116
+  s_5bd8aed1abac2e::t_9b53f8e66452a6 28-29,31-34,36-46,48-77,79-84,89-96,98-105,107-115,117-122,136,152-153
+  s_5bd8aed1abac2e::t_edc4a46275380a 381-408
+tools/evaluator/evalkit/recorder.py
+  s_2b0fb9ded4b56a::t_1594b319869362 9,79-92,110-112
+  s_2b0fb9ded4b56a::t_e4cab771f1ea59 25,27-33,149-167,214-217,221,239,242-243,245-252,254-262,269,275-278,282-300,302-312,316-321,392,399,412-428,440,448-454
+  s_2b0fb9ded4b56a::t_90fcd9d52951bc 455-456
+Sources/AgentDriverDarwin/DarwinDriver.swift
+  s_5bd8aed1abac2e::t_7fb12d90762176 107-127,445-478,486-498
+  s_2b0fb9ded4b56a::t_f52f04fd2eb1bd 175,179-183,185-186,189-191,197
+  s_2b0fb9ded4b56a::t_39b06b61131d9b 176-178,184,187-188,192-196,198-207
+docs/eval/runs/2026-12-31-run-008/summary.json
+  s_5bd8aed1abac2e::t_9f5537e81b080c 1-1001
+Sources/AgentDriverDarwin/Input/DarwinInput.swift
+  s_5bd8aed1abac2e::t_576f9f3bbba866 135,178-182,189-195,198-199,210,213-215,218-225,235,333-393,414,555-557,560,600,605,624,634,638-643,650-651,653,656,660-661,664,666-667,674,676-677,680-682,689-690,692-693,696-698,700
+  s_5bd8aed1abac2e::t_4031f37b1d5fc8 68,70-80,85,88,90,100,103-104,751-759,762,780,782,1036-1046
+  s_5bd8aed1abac2e::t_5cdd19b570c164 842-844
+  s_5bd8aed1abac2e::t_cec8b17cb2391f 654
+  s_5bd8aed1abac2e::t_d5e7e28a2a1b66 671-672
+  s_5bd8aed1abac2e::t_f6e5ab3171f1fc 793-795,809,827,832-833,845,847-852,868
+  s_2b0fb9ded4b56a::t_b4503a0050377f 141-151,154,156,447-449,466-468,883-1007
+  s_2b0fb9ded4b56a::t_98d285618bc160 1008
+Sources/AgentDriverDarwin/Events/DarwinEventWaiter.swift
+  s_5bd8aed1abac2e::t_9f4261108f8fb6 122,137,388-393
+  s_2b0fb9ded4b56a::t_f2be622b01073e 226-232,418
+  s_2b0fb9ded4b56a::t_92a9f4cc61a7f9 359-362,416-417
+  s_5bd8aed1abac2e::t_0ccbd136b815bd 394
+README.md
+  s_2b0fb9ded4b56a::t_71ecf82f20033d 3,5-7,11,13,15,23-24,26,28,32,36,45-46,48,50,52-53,55-56,60,63-64,67,69,71-73,75,77,79-80,84,86,92,96,98,101-109,112,115-118,121,124-126,129,132,135-138,141,144-145,148,151-152,157,160-161,164,166-171,175,177,179-184,188,191-193,195,198
+Sources/AgentDriverCore/Contract/Ports.swift
+  s_5bd8aed1abac2e::t_108553a8b39ce2 79-89,99-119,197-222
+tools/evaluator/web/index.html
+  s_2b0fb9ded4b56a::t_0f9233124fafcb 2,19,23-24,29,34,38,43-44,46,57-58,65-66,75-76,79,81,88,90,92,101,116
+Sources/AgentDriverCore/Engine/SnapshotEngine.swift
+  s_2b0fb9ded4b56a::t_bfb4108cae62bc 42,67,104-109,159,178,186-187
+  s_2b0fb9ded4b56a::t_24f4f6a406423f 48-49,72-73,181-182,196-198,317-323,355-356,379-393
+  s_2b0fb9ded4b56a::t_02cc685d6e0153 351-352,362
+Sources/AgentDriverDarwin/Accessibility/DarwinAXHelpers.swift
+  s_5bd8aed1abac2e::t_be768330a750f9 352-383,386-405
+  s_5bd8aed1abac2e::t_7dfbe5d9925dbd 139-143,146,153-169
+  s_2b0fb9ded4b56a::t_85d6a115a7d994 170,233-239,244-351,406-442,567-573,590-595,635,651-653,664-667,685-705,726,741,750
+docs/eval/runs/2026-12-31-run-007/meta.json
+  s_5bd8aed1abac2e::t_32ea89e3b44582 1-859
+Sources/AgentDriverCore/CLI/CliClient.swift
+  s_5bd8aed1abac2e::t_929892bb983129 479-480,531,568-571
+Tests/AgentDriverCoreTests/MockPlatformDriver.swift
+  s_5bd8aed1abac2e::t_fb25d3b26e87ae 23-28,204-211,249-252,256-259,261
+docs/eval/runs/2026-12-31-run-009/meta.json
+  s_5bd8aed1abac2e::t_f795488133fa79 1-859
+docs/eval/scenarios/S10-human-hijack-recovery.json
+  s_2b0fb9ded4b56a::t_8ae8174384bf0d 20,24,32,40,48
+  s_5bd8aed1abac2e::t_11fb5eb7bbe510 3,9-10,54-55
+docs/eval/runs/2026-12-31-run-006/summary.json
+  s_2b0fb9ded4b56a::t_c912fa892f85e7 41-632
+  s_2b0fb9ded4b56a::t_54c86f943036c8 38-40
+  s_2b0fb9ded4b56a::t_1131303486a5cc 633-635
+  s_2b0fb9ded4b56a::t_6852f29f85ae91 1-37,636-684
+Sources/AgentDriverDarwin/Vision/DarwinVisionService.swift
+  s_5bd8aed1abac2e::t_2611e731af3b35 41,49-50,60-81,97,104-112,115-118,126-181,251-254,310-315,327
+docs/eval/scenarios/S6-vision-optin.json
+  s_2b0fb9ded4b56a::t_a632759d9c1b83 19,21-24
+docs/eval/scenarios/S8-window-lifecycle-read.json
+  s_2b0fb9ded4b56a::t_38de20398fc599 19,21-23
+docs/eval/runs/2026-12-31-run-009/events.jsonl
+  s_0feffe135ec2dd::t_1a1f833639a33d 3
+  s_5edfa324e09f10::t_0ae00fc67269d9 12
+  s_5edfa324e09f10::t_114f1c9b4682e5 16
+  s_0feffe135ec2dd::t_cd57d3d828ac9d 4
+  s_5edfa324e09f10::t_1f4f06352e8656 14
+  s_5edfa324e09f10::t_7cf2f0045f692f 15
+  s_5bd8aed1abac2e::t_1564907844edaa 6-8
+  s_5bd8aed1abac2e::t_f795488133fa79 1-2
+  s_0feffe135ec2dd::t_95f5d5f2e3a0d4 5
+  s_5edfa324e09f10::t_bcaeab45af1e00 11
+  s_5edfa324e09f10::t_d733afb358c911 13
+  s_5edfa324e09f10::t_3558346bb5d6cb 10
+  s_5edfa324e09f10::t_7323b7442054e2 9
+docs/eval/scenarios/S9-security-boundaries.json
+  s_2b0fb9ded4b56a::t_c76ff6375caec6 21,23-26
+docs/eval/runs/2026-12-30-run-003/report.md
+  s_2b0fb9ded4b56a::t_75fa8b944bb01d 24-31
+docs/eval/baselines.md
+  s_2b0fb9ded4b56a::t_85ba0a5031ce24 3,5-7
+docs/eval/runs/2026-12-30-run-002/result.json
+  s_2b0fb9ded4b56a::t_b7eb64929924f3 120,135
+  s_2b0fb9ded4b56a::t_effd15f195a2ab 45,60,75
+  s_2b0fb9ded4b56a::t_f39b3ce6d4ec4a 90,105
+  s_2b0fb9ded4b56a::t_ec690adb306a51 150
+Sources/AgentDriverCore/CLI/CommandSpec.swift
+  s_2b0fb9ded4b56a::t_8ea25c15197dfe 301
+  s_5bd8aed1abac2e::t_602c976ee478b3 377-378,391,400,402,410-411,413-422
+  s_5bd8aed1abac2e::t_bc89b43a3365c3 260
+docs/eval/scenarios/S11-continuous-draw-path.json
+  s_2b0fb9ded4b56a::t_0cd707517c31cc 20,24,32,40,48,57
+docs/eval/runs/2026-12-30-run-001/report.md
+  s_2b0fb9ded4b56a::t_c0a2854b0db4a5 23-30
+docs/eval/runs/2026-12-31-run-007/events.jsonl
+  s_048d3b5b6048aa::t_f6b36842b0f12d 12
+  s_71c4882bce42e0::t_69b75bf5256d4f 115
+  s_71c4882bce42e0::t_caf1bee3b3e5e4 105
+  s_71c4882bce42e0::t_cd01348c6d2eca 102
+  s_71c4882bce42e0::t_3d690e024e2df6 107
+  s_35fb5cb369c52b::t_231ac1870f0ccb 58
+  s_71c4882bce42e0::t_b918e2c10e0c52 108
+  s_795d0aaab57d10::t_a5ac88176799be 81
+  s_71c4882bce42e0::t_f08dcd0c767d9a 123
+  s_5bd8aed1abac2e::t_5a2e7f26338dfa 40-41
+  s_795d0aaab57d10::t_095cc5c8c9c463 82
+  s_ee0ef7ecfbadca::t_4ee33bf66ec6d2 5
+  s_5bd8aed1abac2e::t_ca2da1a2e968d6 6
+  s_5bd8aed1abac2e::t_4c2db7e750e03d 28
+  s_71c4882bce42e0::t_fc9f522af47f57 106
+  s_76afb342d76705::t_03da6bd0372940 67
+  s_ee0ef7ecfbadca::t_ced6fe894494c4 3
+  s_76afb342d76705::t_3b2fa66952627f 70
+  s_048d3b5b6048aa::t_766e7c4fe3e0fa 13
+  s_5bd8aed1abac2e::t_a93f65fdfed791 47-49
+  s_795d0aaab57d10::t_ea37ddbb34b97c 79
+  s_575084a76965bf::t_d7b9ca86eff32b 128
+  s_76afb342d76705::t_4a9025c4a17413 66
+  s_879eb6b17edd86::t_6b89d639e56f4d 146
+  s_879eb6b17edd86::t_d083f8a168da65 144
+  s_4394f798721804::t_c04f4055476953 32
+  s_575084a76965bf::t_4f8cc34cc136f5 137
+  s_5bd8aed1abac2e::t_8b27c3945e50e4 94
+  s_71c4882bce42e0::t_d797dfc60709ba 122
+  s_71c4882bce42e0::t_3f960f58d6a3bc 117
+  s_795d0aaab57d10::t_718dd926e89cfb 75
+  s_71c4882bce42e0::t_17745443e556b0 111
+  s_f51453badcd9da::t_527ae4669f86fa 89
+  s_879eb6b17edd86::t_02c1f9bfed8aaf 150
+  s_879eb6b17edd86::t_ce5571da6fda59 157
+  s_5bd8aed1abac2e::t_b0100b08f05c99 163-165
+  s_5bd8aed1abac2e::t_3f2bce97ea3ab9 170-171
+  s_4394f798721804::t_7e953222b3d235 34
+  s_795d0aaab57d10::t_4f0e2be8df97f3 83
+  s_5bd8aed1abac2e::t_3cb30232baecbf 86-87
+  s_f51453badcd9da::t_5dbb837ee7e25a 88
+  s_f51453badcd9da::t_c4d820923f692e 90
+  s_f51453badcd9da::t_b0465c8242d47b 92
+  s_879eb6b17edd86::t_4666c1446f19be 159
+  s_575084a76965bf::t_fb67b3b032eaba 132
+  s_35fb5cb369c52b::t_abac1de86e2184 61
+  s_71c4882bce42e0::t_e3f81aa6bdf0f2 113
+  s_879eb6b17edd86::t_1178f29c1c28d6 156
+  s_879eb6b17edd86::t_c77bad58d5de54 161
+  s_5bd8aed1abac2e::t_42dc393e67283f 17
+  s_5bd8aed1abac2e::t_e8e985ba61456b 29-30
+  s_5bd8aed1abac2e::t_a1b78837579546 63-65
+  s_5bd8aed1abac2e::t_f956095b6e9970 125-127
+  s_795d0aaab57d10::t_69546836f3e817 78
+  s_35fb5cb369c52b::t_72b25bb8e2d27e 60
+  s_879eb6b17edd86::t_a069cf832de6fe 148
+  s_596d49ba056300::t_9ba4e1f8c90bf3 42
+  s_596d49ba056300::t_7d87922e84f2c3 44
+  s_76afb342d76705::t_3bbab0ccf1d241 68
+  s_71c4882bce42e0::t_32c2b608d6bffd 97
+  s_4394f798721804::t_939866c5a113fa 31
+  s_5bd8aed1abac2e::t_554ee80c7b36e2 169
+  s_0a35525e383d49::t_461f088f1070d0 22
+  s_879eb6b17edd86::t_d14ef2fd138a95 143
+  s_596d49ba056300::t_0140518479de23 43
+  s_879eb6b17edd86::t_d14f94089de498 158
+  s_0a35525e383d49::t_6c5c16c818c08a 25
+  s_71c4882bce42e0::t_6cce79486d1b6c 101
+  s_71c4882bce42e0::t_7b7666ca5df5e1 99
+  s_35fb5cb369c52b::t_1b2abf84aaf73a 54
+  s_5bd8aed1abac2e::t_fbaaac68a9318a 124
+  s_5bd8aed1abac2e::t_9fd19e79c32610 95
+  s_795d0aaab57d10::t_966767e90a8f72 84
+  s_879eb6b17edd86::t_dff655dcd36825 151
+  s_879eb6b17edd86::t_237550e63450b3 154
+  s_71c4882bce42e0::t_609eda6bef5c36 103
+  s_0a35525e383d49::t_22ee3927f6e6d7 26
+  s_048d3b5b6048aa::t_9677af45989004 9
+  s_575084a76965bf::t_2c18c7d09e29a8 133
+  s_048d3b5b6048aa::t_f1a4313a715252 15
+  s_71c4882bce42e0::t_aa672d6b392646 116
+  s_0a35525e383d49::t_83bf9a9a867156 27
+  s_048d3b5b6048aa::t_bced6abe3efb1a 16
+  s_5bd8aed1abac2e::t_3be553e40e7505 18-21
+  s_5bd8aed1abac2e::t_88dbc22308b38b 39
+  s_5bd8aed1abac2e::t_00c33c41b32064 62
+  s_f51453badcd9da::t_44b1f6cdaa47e4 93
+  s_575084a76965bf::t_c6c5d11a80aef3 130
+  s_71c4882bce42e0::t_d99c61682407e8 110
+  s_ee0ef7ecfbadca::t_f29c6e0aff4861 4
+  s_575084a76965bf::t_5d5e9406ecac81 136
+  s_35fb5cb369c52b::t_5500b9bf382970 57
+  s_5bd8aed1abac2e::t_388aa4a336adb4 162
+  s_5bd8aed1abac2e::t_40ab4e13ca9c41 72-74
+  s_575084a76965bf::t_b2146f5f11d646 138
+  s_4394f798721804::t_3ed5fc6c3d6808 37
+  s_5bd8aed1abac2e::t_3218a2bce7db44 85
+  s_35fb5cb369c52b::t_7042adfbd2a32d 56
+  s_f40fcccd5ec99f::t_b9b7cf635f93be 166
+  s_71c4882bce42e0::t_584e1736cd6012 121
+  s_575084a76965bf::t_03e55a89f13d19 135
+  s_0a35525e383d49::t_56795639b53fd1 23
+  s_048d3b5b6048aa::t_6caa902f409cc9 11
+  s_575084a76965bf::t_e8acc6d6aaef4d 134
+  s_596d49ba056300::t_1127489d90473a 45
+  s_f40fcccd5ec99f::t_d8da10132c4a7b 168
+  s_71c4882bce42e0::t_02c96359bcd11c 109
+  s_5bd8aed1abac2e::t_03a8f8f8b08b3c 71
+  s_048d3b5b6048aa::t_b7e0084f08ef47 14
+  s_71c4882bce42e0::t_e562fb1e13e670 118
+  s_879eb6b17edd86::t_1f0eb9398ce9b5 149
+  s_879eb6b17edd86::t_def26e56ee83ed 155
+  s_71c4882bce42e0::t_ec8bbb0cf7b3d1 100
+  s_5bd8aed1abac2e::t_00866797c3abbb 2
+  s_879eb6b17edd86::t_d7a5e1652d8a18 153
+  s_5bd8aed1abac2e::t_56b173e4c43d95 139
+  s_5bd8aed1abac2e::t_b766e1d8d1fc6b 46
+  s_4394f798721804::t_23121c937ab614 38
+  s_f51453badcd9da::t_fe7d89ff436dfe 91
+  s_71c4882bce42e0::t_d5653a1ff6438a 112
+  s_f40fcccd5ec99f::t_9fb0b8543d6b7e 167
+  s_4394f798721804::t_3c07c1c7ff744f 36
+  s_71c4882bce42e0::t_7fb79acabcdebb 114
+  s_5bd8aed1abac2e::t_f75c848562ace7 1
+  s_879eb6b17edd86::t_eee4eeb54d9a98 147
+  s_71c4882bce42e0::t_a55e22daf71da8 98
+  s_76afb342d76705::t_baf617560ef076 69
+  s_795d0aaab57d10::t_a816b1fe2feef5 77
+  s_0a35525e383d49::t_b95773518220e6 24
+  s_35fb5cb369c52b::t_00dc35cc63a06f 50
+  s_795d0aaab57d10::t_1ab123f575e216 76
+  s_71c4882bce42e0::t_8c830ba85b55d4 120
+  s_4394f798721804::t_916f9fdba39dc2 33
+  s_35fb5cb369c52b::t_94f54364cc70bc 53
+  s_575084a76965bf::t_db4397db65ed5e 129
+  s_4394f798721804::t_598767738740bc 35
+  s_35fb5cb369c52b::t_aeba156ab2c445 52
+  s_795d0aaab57d10::t_59799244d90944 80
+  s_879eb6b17edd86::t_eab646d697ebef 145
+  s_35fb5cb369c52b::t_7995fe66001967 59
+  s_35fb5cb369c52b::t_77582f5d814ee8 55
+  s_71c4882bce42e0::t_b668e21e90af58 104
+  s_575084a76965bf::t_8531082f120841 131
+  s_35fb5cb369c52b::t_d43cdf7d7a3b7d 51
+  s_5bd8aed1abac2e::t_86c1a53aff7ce3 7-8
+  s_5bd8aed1abac2e::t_410932b34600a0 96
+  s_5bd8aed1abac2e::t_8413a79fb9637e 140-142
+  s_048d3b5b6048aa::t_46b8c49883f8a8 10
+  s_879eb6b17edd86::t_74036564e71c08 160
+  s_879eb6b17edd86::t_743bb0bdcd6c7a 152
+  s_5bd8aed1abac2e::t_0d6553b90949bd 119
+docs/eval/runs/2026-12-30-run-005/result.json
+  s_2b0fb9ded4b56a::t_a74fc2ca252159 45,60,75
+  s_2b0fb9ded4b56a::t_0b3a214b0fd569 105,120
+  s_2b0fb9ded4b56a::t_dc7e25d9d8a8be 90
+  s_2b0fb9ded4b56a::t_e0d2b0896ac012 135,150
+docs/eval/runs/2026-12-30-run-002/report.md
+  s_2b0fb9ded4b56a::t_7b73ce62b1f068 23-30
+docs/eval/scenarios/S7-killswitch-shutdown.json
+  s_2b0fb9ded4b56a::t_a7f7b84952f48d 20,22-24
+Tests/AgentDriverDarwinTests/DarwinTests.swift
+  s_5bd8aed1abac2e::t_1006ffc9318d56 434-454
+  s_2b0fb9ded4b56a::t_4a5e2c39d0975c 304-379,433
+  s_5bd8aed1abac2e::t_304eb41647516b 277,281,283,380-432
+tools/evaluator/evaluator.py
+  s_2b0fb9ded4b56a::t_1587dbcabf4923 14,51-54,57-64,112-115,118-128
+docs/eval/runs/2026-12-31-run-008/meta.json
+  s_5bd8aed1abac2e::t_cfc3d1eca3bfb9 1-859
+docs/eval/runs/2026-12-30-run-001/result.json
+  s_2b0fb9ded4b56a::t_e3e6ca2625e296 75,90
+  s_2b0fb9ded4b56a::t_0081cfba24513d 105,120,135,150
+  s_2b0fb9ded4b56a::t_6b1ac81c46493d 45,60
+docs/eval/runs/2026-12-31-run-008/events.jsonl
+  s_001a387479e797::t_2f5c688cb6038e 42
+  s_7700048bcd4f7c::t_2601fb98c7fd56 113
+  s_83657c4aaad9ef::t_01334ecc566fe9 159
+  s_4147063858b1f5::t_7956877f07ee35 85
+  s_5bd8aed1abac2e::t_cf39898e0c4369 87-88
+  s_776e9f77ccf749::t_f8bd426e99fac8 137
+  s_8083e394efa604::t_e8a3900c81fe96 93
+  s_5bd8aed1abac2e::t_e26a23f0abf525 21
+  s_776e9f77ccf749::t_deccabc7f72c87 132
+  s_e4bab4a20a083a::t_43194b3fc396e9 5
+  s_c9287a0368ec09::t_95d7dfe4e093e7 15
+  s_7700048bcd4f7c::t_19c606cff91861 103
+  s_b1412916ef7adb::t_9e5401f37ab82c 66
+  s_5bd8aed1abac2e::t_371b4d039df8bf 141-143
+  s_7700048bcd4f7c::t_c54b1cf4c09f87 119
+  s_c9287a0368ec09::t_1a54982a40725a 17
+  s_b1412916ef7adb::t_fab4771bde1a5d 70
+  s_001a387479e797::t_c06ad2b85b1d90 41
+  s_7700048bcd4f7c::t_3f9cf35b3fa41d 104
+  s_5bd8aed1abac2e::t_cc6920ee9f0475 6
+  s_776e9f77ccf749::t_d67f7217be5374 135
+  s_844562719b2e07::t_228689c36abb31 29
+  s_7700048bcd4f7c::t_49fcd2e2953700 120
+  s_001a387479e797::t_18f6e80a0fbd99 37
+  s_001a387479e797::t_c2199a4fc7584b 40
+  s_7700048bcd4f7c::t_e3b9ac630180a8 100
+  s_7700048bcd4f7c::t_422acb9b882aa2 122
+  s_7700048bcd4f7c::t_d15c3a89758e12 99
+  s_83657c4aaad9ef::t_f199128cae6d0b 149
+  s_83657c4aaad9ef::t_68e5cfa6863c12 152
+  s_c9287a0368ec09::t_74c11431ecb3a4 18
+  s_4147063858b1f5::t_46347df94d1404 79
+  s_8083e394efa604::t_b120418085c28f 94
+  s_83657c4aaad9ef::t_fcd9ec33bf2e5a 151
+  s_bb91a9a20ebc47::t_62b7fd22761b33 60
+  s_776e9f77ccf749::t_a7b0618ef8dd62 138
+  s_4147063858b1f5::t_764c920c33c433 77
+  s_5bd8aed1abac2e::t_849e2da0928a41 86
+  s_8083e394efa604::t_425f394e4c1150 92
+  s_776e9f77ccf749::t_65462c3c71ae0b 139
+  s_83657c4aaad9ef::t_d7a6e0cc66860f 154
+  s_4147063858b1f5::t_b7aad8379aa272 76
+  s_5bd8aed1abac2e::t_a6daceefaa74e0 73-75
+  s_c9287a0368ec09::t_aaa3d77330e18e 9
+  s_bb91a9a20ebc47::t_1dd8f3a4284951 59
+  s_bb91a9a20ebc47::t_b9f042fbbf3af4 56
+  s_ac946defca7d0e::t_f808e954544aea 49
+  s_b1412916ef7adb::t_0b565c4a4c8a1d 71
+  s_83657c4aaad9ef::t_ad5fad206b55d1 145
+  s_83657c4aaad9ef::t_167f62cb9c844e 153
+  s_7700048bcd4f7c::t_b84dcb984f1b17 121
+  s_5bd8aed1abac2e::t_b551330ab94c85 164-166
+  s_bb91a9a20ebc47::t_efe7157a574bfc 54
+  s_83657c4aaad9ef::t_38a1aebe29dbff 162
+  s_c9287a0368ec09::t_187f1ed482790a 16
+  s_ac946defca7d0e::t_7ef88279ec9a68 48
+  s_7700048bcd4f7c::t_73a73c223bc179 101
+  s_7700048bcd4f7c::t_b262719641cdbe 116
+  s_7700048bcd4f7c::t_b0268fe627a6ff 115
+  s_844562719b2e07::t_e99022ad8cc625 31
+  s_7700048bcd4f7c::t_9caff33b4c6ea4 112
+  s_4147063858b1f5::t_b060467d0ad549 78
+  s_7700048bcd4f7c::t_a7e81183b289a8 107
+  s_7700048bcd4f7c::t_63b80a40b0c335 109
+  s_5bd8aed1abac2e::t_55eadc25bf786c 126
+  s_844562719b2e07::t_85f3dca109275e 28
+  s_bb91a9a20ebc47::t_ec4c3f1bee3f94 55
+  s_c9287a0368ec09::t_4a9aa9b2af7668 14
+  s_7700048bcd4f7c::t_3faa6a5618c7cd 105
+  s_844562719b2e07::t_9d1665d53b6fd8 30
+  s_c9287a0368ec09::t_889ee3ac696ba9 19
+  s_83657c4aaad9ef::t_ca8ade78fcefdc 146
+  s_83657c4aaad9ef::t_230160187abd8c 160
+  s_8083e394efa604::t_d4fa0f26b0f13a 90
+  s_8083e394efa604::t_1a0dc6dc6e9765 91
+  s_c9287a0368ec09::t_8aa3369ee98a4c 10
+  s_001a387479e797::t_8c8c2712541a4c 39
+  s_5bd8aed1abac2e::t_2cea79888dd0d9 32
+  s_7700048bcd4f7c::t_57f6e42ae1d1b3 110
+  s_7700048bcd4f7c::t_8c95f7471ef72c 123
+  s_844562719b2e07::t_b69307d8e837c0 26
+  s_c9287a0368ec09::t_2dcc8fe91b5498 13
+  s_5bd8aed1abac2e::t_6b10df6b1c3f84 2
+  s_4147063858b1f5::t_cc5163062a63f0 84
+  s_776e9f77ccf749::t_7b5ff184ff20b1 131
+  s_7700048bcd4f7c::t_ca14e0ed7651e0 111
+  s_c9287a0368ec09::t_babd1d3230e907 20
+  s_7700048bcd4f7c::t_be9d906ea901f3 108
+  s_e4bab4a20a083a::t_6b756f23b3a7f2 4
+  s_5bd8aed1abac2e::t_233932e5ceda23 51-53
+  s_b1412916ef7adb::t_1ff9840211e264 67
+  s_5bd8aed1abac2e::t_e01085518c3f2f 7-8
+  s_c661dc997bb482::t_d9bf0b61c77c88 167
+  s_7700048bcd4f7c::t_55621848cb7b83 125
+  s_83657c4aaad9ef::t_a72d942b704531 147
+  s_776e9f77ccf749::t_9d8055b94cd5f7 136
+  s_c661dc997bb482::t_dab2b39571102a 169
+  s_c9287a0368ec09::t_f7ca1b6e76fc2a 12
+  s_b1412916ef7adb::t_a94ea7d76c1eb7 68
+  s_5bd8aed1abac2e::t_519efd2da37613 72
+  s_4147063858b1f5::t_4128360a74bf68 83
+  s_e4bab4a20a083a::t_b0f6a10913a75f 3
+  s_bb91a9a20ebc47::t_6054d57d77f084 58
+  s_83657c4aaad9ef::t_ac0d02b2d56346 144
+  s_5bd8aed1abac2e::t_a5faa98a843a45 22-25
+  s_5bd8aed1abac2e::t_bc74f1c5fb18fb 50
+  s_5bd8aed1abac2e::t_c968b5798a9dd9 96-97
+  s_4147063858b1f5::t_1dcca14436caef 82
+  s_5bd8aed1abac2e::t_c19129039a1c69 127-129
+  s_bb91a9a20ebc47::t_4f54d8ba0e2d2e 61
+  s_5bd8aed1abac2e::t_c5c3d54b28f964 33-34
+  s_776e9f77ccf749::t_ff518380680ab8 130
+  s_776e9f77ccf749::t_ddbecb8f6d084b 133
+  s_4147063858b1f5::t_6ef2defa11f2a6 80
+  s_7700048bcd4f7c::t_6f27c907b566bf 114
+  s_7700048bcd4f7c::t_8b87fcd471c6a6 117
+  s_b1412916ef7adb::t_9c22a4aa72115a 69
+  s_ac946defca7d0e::t_ce26d84103d579 47
+  s_5bd8aed1abac2e::t_a93e2b7393f0a8 62
+  s_8083e394efa604::t_c54e264c73dd42 89
+  s_7700048bcd4f7c::t_4bd85736ab2aa5 106
+  s_c9287a0368ec09::t_a0ba28fc140c36 11
+  s_001a387479e797::t_ba6fb74e238bfa 38
+  s_5bd8aed1abac2e::t_1e78b81287d70a 95
+  s_7700048bcd4f7c::t_046b83b2de99e6 98
+  s_7700048bcd4f7c::t_8ac20e05df32bb 118
+  s_83657c4aaad9ef::t_79c39bc1724c12 161
+  s_844562719b2e07::t_ab8dca695efbb7 27
+  s_7700048bcd4f7c::t_49a6f0885e0548 102
+  s_5bd8aed1abac2e::t_67f23bfa990d51 44-45
+  s_4147063858b1f5::t_eec5a8be1cc1b9 81
+  s_83657c4aaad9ef::t_f7033f3b9f36d4 148
+  s_001a387479e797::t_b46d884eb542ef 35
+  s_5bd8aed1abac2e::t_5b6cac05880d8a 63-65
+  s_83657c4aaad9ef::t_4756258fd861ef 157
+  s_83657c4aaad9ef::t_e5998995e463b9 158
+  s_c661dc997bb482::t_b490bf07108612 168
+  s_001a387479e797::t_a911ecb44a21e4 36
+  s_5bd8aed1abac2e::t_76ef7519f2caca 43
+  s_ac946defca7d0e::t_a217002382f477 46
+  s_83657c4aaad9ef::t_aee49f03666eed 150
+  s_5bd8aed1abac2e::t_9f5537e81b080c 170-172
+  s_5bd8aed1abac2e::t_782b01374f0b09 140
+  s_5bd8aed1abac2e::t_cfc3d1eca3bfb9 1
+  s_5bd8aed1abac2e::t_feb2d5cbc30980 163
+  s_83657c4aaad9ef::t_05cbf1bd245e00 155-156
+  s_bb91a9a20ebc47::t_4062f5677cd5a9 57
+  s_7700048bcd4f7c::t_6fb1dbc79c5c92 124
+  s_776e9f77ccf749::t_006b3892cf49be 134
+docs/eval/runs/2026-12-31-run-006/meta.json
+  s_2b0fb9ded4b56a::t_346efe47e28972 21-561
+  s_2b0fb9ded4b56a::t_574eb15d16944e 18-20
+  s_2b0fb9ded4b56a::t_d7892a680c4bff 562-564
+  s_2b0fb9ded4b56a::t_7fa3f9cd436328 1-17,565-578
+docs/eval/runs/2026-12-30-run-004/result.json
+  s_2b0fb9ded4b56a::t_ae29c62b4992b3 45,60
+  s_2b0fb9ded4b56a::t_47bbf82a0b56d3 105,120
+  s_2b0fb9ded4b56a::t_401a59a77ee168 75,90
+  s_2b0fb9ded4b56a::t_00ec0bed4d4267 135,150
+docs/eval/README.md
+  s_2b0fb9ded4b56a::t_68c9d29fb55012 3,5,9,12,14,16-20,22,24-25,27,31-32,35-37,39,44-48,51,53,55,57-60,62-65,67,70-77,80-82,84,86,88,95-103
+  s_2b0fb9ded4b56a::t_2958a8482652b2 40-41
+.gitignore
+  s_2b0fb9ded4b56a::t_4c330ea0e8fe3d 7-8
+tools/evaluator/web/app.css
+  s_2b0fb9ded4b56a::t_7eaaaba13bbbd9 806-809
+tools/evaluator/evalkit/views.py
+  s_2b0fb9ded4b56a::t_ff793588128f64 445
+  s_2b0fb9ded4b56a::t_dedb87f6de05d8 37,39,41-45,47-48,53,55,57-61,63-64,69,71,73,75-76,81,83,85-86,88-89,93-94,96,98-99,101-102,106-107,109,111,113-114,118-119,121,123,125-126,130-131,133,135,137-138,142-143,145,147-148,150-177,300,303,308,311-312,315,318-322,327-328,331,397,400,408
+  s_2b0fb9ded4b56a::t_5915a344fb66c8 244-247,253-259
+tools/evaluator/evalkit/projection.py
+  s_2b0fb9ded4b56a::t_e22119d5579d82 273-275,278,280,289
+  s_2b0fb9ded4b56a::t_b790b75e129b2e 11,276-277,279,281-288
+tools/evaluator/tests/test_evaluator.py
+  s_2b0fb9ded4b56a::t_0d597f05c1e753 270-305,307-308
+  s_2b0fb9ded4b56a::t_f8b44a91c10003 306
+Sources/AgentDriverCore/Daemon/RpcRouter.swift
+  s_2b0fb9ded4b56a::t_a32b431ef7a39d 316,337,749-750,752,755,757
+  s_5bd8aed1abac2e::t_bbea2d47310ebe 560-561,605,617,666-669,671-680
+tools/evaluator/tests/test_views.py
+  s_2b0fb9ded4b56a::t_fa067893c79565 68-70
+  s_2b0fb9ded4b56a::t_3ac843a927ce4b 80-91
+docs/eval/scenarios/S0-preflight-tcc.json
+  s_2b0fb9ded4b56a::t_eeb8f7099369b6 21,23-26
+docs/eval/scenarios/S5-kqueue-idempotency.json
+  s_2b0fb9ded4b56a::t_06e03edbf6def8 21,23-25
+docs/eval/scenarios/capabilities-catalog.json
+  s_2b0fb9ded4b56a::t_01e483344efee9 8-9,15-16,22-23,29-30,36-37,43-44,50-51,57-58,64-65,71-72,78-79,85-86
+  s_2b0fb9ded4b56a::t_422ce13a53b036 81-84,87
+Tests/AgentDriverCoreTests/CoreConformanceTests.swift
+  s_5bd8aed1abac2e::t_1b59687fb465f0 712,716-759
+  s_2b0fb9ded4b56a::t_04041a138355ee 663-696,713-715,760
+  s_2b0fb9ded4b56a::t_72c12c591f46a9 697-711
+docs/eval/scenarios/S12-web-complex-spa.json
+  s_2b0fb9ded4b56a::t_8962a1fce0eb03 1-19,21,23-25,27-33,35-41,43-49,51-57,59-65,67-74
+  s_2b0fb9ded4b56a::t_b6efeea13772b1 22,26,34,42,50,58,66
+  s_2b0fb9ded4b56a::t_be3f16819fa52b 20
+Sources/AgentDriverCore/Contract/BuildInfo.generated.swift
+  s_0feffe135ec2dd::t_70b00cbb6f676b 4
+docs/eval/runs/2026-12-31-run-006/events.jsonl
+  s_2b0fb9ded4b56a::t_2a106aeab5cb42 1-89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a79400b6b508947dca79fea380170bad27196b93",
+  "prompts": {},
+  "sessions": {
+    "s_001a387479e797": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "5b477450-d953-42d4-9f54-ef811a816bca",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_048d3b5b6048aa": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "771a253a-2e24-4d2d-b772-ffea52d3a0da",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_0a35525e383d49": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "31fb40b7-6e27-49b2-be8c-ac480c703c5f",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_0feffe135ec2dd": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "71bec9df-b640-4e25-a5bf-fa6731ae170c",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_2b0fb9ded4b56a": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "e55def50-7b87-4211-9cc3-208119d53896",
+        "model": "gemini-4-neon"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_35fb5cb369c52b": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b5e8b71c-be9f-4d7a-95b8-f7b8dc5d13e7",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_4147063858b1f5": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "e59811ec-0181-4adc-9667-a7d32649e8eb",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_4394f798721804": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "c9ea24f8-a6c7-4acf-a1bd-42f25068cfce",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_575084a76965bf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "7961c740-13fa-435b-8b76-3de46baeab9f",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_596d49ba056300": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "bbcd2e20-d4ac-4737-900b-29e2b618aae3",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_5bd8aed1abac2e": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "42257c8d-c18b-408a-a406-5f0dc7ff5a04",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_5edfa324e09f10": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "f027c771-28ba-4d0f-b1ec-92e77ea1ab0c",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_71c4882bce42e0": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "e8b18ce0-7c04-4660-8203-2748791fee2a",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_76afb342d76705": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b9f0b465-8622-46c3-8fa9-b29c2ace789a",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_7700048bcd4f7c": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "edf649d9-8f48-435d-a9fc-7d415500931e",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_776e9f77ccf749": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "345bb473-1471-4b59-aa3a-ecd679e99c45",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_795d0aaab57d10": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b447ac64-bd43-4412-8393-3a51ac094ac4",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_8083e394efa604": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "3363dadb-c721-415d-9b75-bc446640b328",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_83657c4aaad9ef": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "5c2a837b-133d-4f50-901b-ca0059e9b2fd",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_844562719b2e07": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "48abd141-7197-4796-9444-ffb310e9e206",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_879eb6b17edd86": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "91e9bfe9-ac3d-46a2-b292-9804ce756a9a",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_ac946defca7d0e": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "736c50be-c72a-429a-923b-8dc8b67daac6",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_b1412916ef7adb": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "6c16c6df-d390-4bb7-91d4-6737dcb13c0d",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_bb91a9a20ebc47": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "45d6b7a5-3403-450c-8f04-f257829e7e25",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_c661dc997bb482": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "aac71861-c968-4753-b8f2-dd2c341afb12",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_c9287a0368ec09": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "98b5f394-1ef8-41dd-8e17-e6e7e36a3d82",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_e4bab4a20a083a": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "13bb8c6a-58f6-4a2b-aa68-ad134a85506b",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_ee0ef7ecfbadca": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "4c5518a1-9fd2-49d6-b7fa-1793fd9386e0",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_f40fcccd5ec99f": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "c62a72e2-bb32-409a-833b-4cbd398719fa",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    },
+    "s_f51453badcd9da": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "93e88984-9946-4a74-bbf6-a726a4337a8e",
+        "model": "unknown"
+      },
+      "human_author": "Hongwei Xi <hongwei.xi@myob.com>"
+    }
+  }
+}
