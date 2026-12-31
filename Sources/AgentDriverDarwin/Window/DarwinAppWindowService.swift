@@ -249,6 +249,52 @@ public final class DarwinAppWindowService {
             ))
             zOrder += 1
         }
+
+        // For app-scoped queries, also surface minimized/offscreen AX windows (preferring main/minimized
+        // standard windows over auxiliary hidden overlays) so callers can discover and address them by ID.
+        if let fp = filterPid, AXIsProcessTrusted() {
+            let existingIds = Set(out.map { $0.windowId })
+            let appObj = NSRunningApplication(processIdentifier: fp)
+            let appName = appObj?.localizedName ?? ""
+            let bundleId = appObj?.bundleIdentifier ?? ""
+            let appEl = AXUIElementCreateApplication(fp)
+            AXUIElementSetMessagingTimeout(appEl, 0.4)
+            let mainWid = ax.elementAttr(appEl, kAXMainWindowAttribute).flatMap { ax.axWindowId(of: $0) }
+            var offscreen: [(priority: Int, info: WindowInfo)] = []
+            for axWin in axWindowsForApp(pid: fp, timeoutSec: 0.4) {
+                AXUIElementSetMessagingTimeout(axWin, 0.25)
+                guard let wid = ax.axWindowId(of: axWin), wid > 0, !existingIds.contains(wid) else { continue }
+                let bounds = ax.frame(of: axWin) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
+                if bounds.w < 10 || bounds.h < 10 { continue }
+                let minimized = ax.boolAttr(axWin, kAXMinimizedAttribute) ?? false
+                let title = ax.stringAttr(axWin, kAXTitleAttribute) ?? ""
+                let subrole = ax.stringAttr(axWin, kAXSubroleAttribute) ?? ""
+                var prio = 0
+                if wid == mainWid { prio += 100 }
+                if minimized { prio += 50 }
+                if subrole == "AXStandardWindow" { prio += 20 }
+                if !title.isEmpty { prio += 5 }
+                let info = WindowInfo(
+                    windowId: wid,
+                    bundleId: bundleId,
+                    appName: appName,
+                    pid: fp,
+                    title: title,
+                    state: minimized ? "minimized" : "hidden",
+                    minimized: minimized,
+                    hidden: !minimized,
+                    maximized: false,
+                    occlusionRatio: 0.0,
+                    occludedBy: [],
+                    bounds: bounds,
+                    displayId: ax.displayId(for: bounds)
+                )
+                offscreen.append((prio, info))
+            }
+            offscreen.sort { $0.priority > $1.priority }
+            out.append(contentsOf: offscreen.map { $0.info })
+        }
+
         return out
     }
 
@@ -331,6 +377,14 @@ public final class DarwinAppWindowService {
         switch op {
         case "focus":
             try input.enforceHumanIdleGuard(ignore: guards.ignoreHumanIdle)
+            if ax.boolAttr(axWin, kAXMinimizedAttribute) == true {
+                _ = AXUIElementSetAttributeValue(axWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                let unminDeadline = Date().addingTimeInterval(0.4)
+                while Date() < unminDeadline {
+                    if ax.boolAttr(axWin, kAXMinimizedAttribute) != true { break }
+                    Thread.sleep(forTimeInterval: 0.04)
+                }
+            }
             _ = ax.activateApp(pid: resolved.pid)
             _ = AXUIElementPerformAction(axWin, kAXRaiseAction as CFString)
             _ = AXUIElementSetAttributeValue(axWin, kAXMainAttribute as CFString, kCFBooleanTrue)

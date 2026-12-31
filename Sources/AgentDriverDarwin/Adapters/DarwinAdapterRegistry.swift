@@ -117,19 +117,26 @@ public final class DarwinAdapterRegistry {
 
             let sampleBudget = 200
             var exposedChildren = 0
+            var axBlind = true
             var axTitle = winInfo.title
             if let axWin = self.appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
                 var raw = self.ax.captureSemanticTree(
                     rootEl: axWin, target: resolved, windowState: winInfo.state, offset: 0,
                     visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
                 )
-                if raw.visitedNodes <= 7 && self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y) {
-                    raw = self.ax.captureSemanticTree(
-                        rootEl: axWin, target: resolved, windowState: winInfo.state, offset: 0,
-                        visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
-                    )
+                if DarwinAXHelpers.isLikelyAxBlind(raw) {
+                    _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
+                    let warmupDeadline = Date().addingTimeInterval(0.6)
+                    while Date() < warmupDeadline && DarwinAXHelpers.isLikelyAxBlind(raw) {
+                        Thread.sleep(forTimeInterval: 0.1)
+                        raw = self.ax.captureSemanticTree(
+                            rootEl: axWin, target: resolved, windowState: winInfo.state, offset: 0,
+                            visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
+                        )
+                    }
                 }
                 exposedChildren = raw.visitedNodes
+                axBlind = DarwinAXHelpers.isLikelyAxBlind(raw)
                 if axTitle.isEmpty { axTitle = self.ax.stringAttr(axWin, kAXTitleAttribute) ?? "" }
             }
 
@@ -142,9 +149,9 @@ public final class DarwinAdapterRegistry {
                 "display_id": winInfo.displayId,
                 "sampled_ax_nodes": exposedChildren,
                 "sample_budget": sampleBudget,
-                "ax_blind_suspected": exposedChildren <= 7,
+                "ax_blind_suspected": axBlind,
                 "self_enabled_a11y": self.ax.exportSelfEnabledPids().contains(resolved.pid),
-                "recommended_tier": exposedChildren <= 7 ? "vision_ocr" : "ax_semantic"
+                "recommended_tier": axBlind ? "vision_ocr" : "ax_semantic"
             ]
         }
     }

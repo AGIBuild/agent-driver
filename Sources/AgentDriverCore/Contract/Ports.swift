@@ -96,7 +96,26 @@ public protocol InputInjectorPort: AnyObject {
         params: [String: Any],
         guards: GuardContext
     ) throws -> InputOutcome
+    func performInput(
+        target: CanonicalTarget,
+        op: String,
+        params: [String: Any],
+        guards: GuardContext,
+        cancelFlag: @escaping () -> Bool
+    ) throws -> InputOutcome
     func releaseAllHeld()
+}
+
+public extension InputInjectorPort {
+    func performInput(
+        target: CanonicalTarget,
+        op: String,
+        params: [String: Any],
+        guards: GuardContext,
+        cancelFlag: @escaping () -> Bool
+    ) throws -> InputOutcome {
+        try performInput(target: target, op: op, params: params, guards: guards)
+    }
 }
 
 public protocol SessionGuardPort: AnyObject {
@@ -104,8 +123,15 @@ public protocol SessionGuardPort: AnyObject {
     var archName: String { get }
     func isScreenLocked() -> Bool
     func permissionStatus() -> PermissionStatus
+    func requestPermissionPrompts(withVision: Bool) -> PermissionStatus
     func detectCallerHost(peerPid: Int32, envHints: [String: String]) -> String?
     func assertNotSelfControl(target: CanonicalTarget, peerPid: Int32, guards: GuardContext) throws
+}
+
+public extension SessionGuardPort {
+    func requestPermissionPrompts(withVision: Bool) -> PermissionStatus {
+        permissionStatus()
+    }
 }
 
 /// Phase 2 Port: Allowlisted in-process adapter extension point (zero arbitrary shell execution).

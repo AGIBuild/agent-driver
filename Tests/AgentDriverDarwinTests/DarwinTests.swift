@@ -183,4 +183,121 @@ final class DarwinTests: XCTestCase {
         XCTAssertFalse(guardObj.restore(snap, expectedChangeCount: count2, to: pb))
         XCTAssertEqual(pb.string(forType: .string), "user-copied-concurrently")
     }
+
+    func testCoordSpaceResolutionModifiersAndPolylineInterpolation() throws {
+        let wb = RectDTO(x: 100, y: -1050, w: 1000, h: 800)
+
+        let screenPt = try DarwinInput.resolveScreenPoint(x: 250, y: -400, coordSpace: "screen", windowBounds: wb)
+        XCTAssertEqual(screenPt, CGPoint(x: 250, y: -400))
+
+        let winPt = try DarwinInput.resolveScreenPoint(x: 50, y: 120, coordSpace: "window", windowBounds: wb)
+        XCTAssertEqual(winPt, CGPoint(x: 150, y: -930))
+
+        let normPt = try DarwinInput.resolveScreenPoint(x: 0.5, y: 0.5, coordSpace: "normalized", windowBounds: wb)
+        XCTAssertEqual(normPt.x, 100 + 0.5 * 999, accuracy: 0.01)
+        XCTAssertEqual(normPt.y, -1050 + 0.5 * 799, accuracy: 0.01)
+
+        // Out-of-range normalized & non-finite coords must fail closed with config
+        XCTAssertThrowsError(try DarwinInput.resolveScreenPoint(x: 1.2, y: 0.5, coordSpace: "normalized", windowBounds: wb))
+        XCTAssertThrowsError(try DarwinInput.resolveScreenPoint(x: .nan, y: 10, coordSpace: "screen", windowBounds: wb))
+
+        let mods = try DarwinInput.parseModifiers("cmd,shift")
+        XCTAssertTrue(mods.contains(.maskCommand))
+        XCTAssertTrue(mods.contains(.maskShift))
+        XCTAssertThrowsError(try DarwinInput.parseModifiers("hyper"))
+
+        XCTAssertEqual(try DarwinInput.parseMouseButton("right"), .right)
+        XCTAssertEqual(try DarwinInput.parseMouseButton("center"), .center)
+        XCTAssertThrowsError(try DarwinInput.parseMouseButton("thumb"))
+
+        let poly = DarwinInput.interpolatePolyline([CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100)], stepsPerSegment: 4)
+        XCTAssertEqual(poly.count, 9)
+        XCTAssertEqual(poly[2], CGPoint(x: 50, y: 0))
+        XCTAssertEqual(poly.last, CGPoint(x: 100, y: 100))
+
+        // Adaptive interpolation: long sparse segment auto-subdivides; short dense segment stays 1 step
+        let adaptiveSparse = DarwinInput.interpolatePolylineAdaptive([CGPoint(x: 0, y: 0), CGPoint(x: 240, y: 0)], explicitSteps: nil)
+        XCTAssertEqual(adaptiveSparse.count, 11)
+        let adaptiveDense = DarwinInput.interpolatePolylineAdaptive([CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 0)], explicitSteps: nil)
+        XCTAssertEqual(adaptiveDense.count, 2)
+    }
+
+    func testAxBlindDetectionDistinguishesChromeOnlyFromContentTrees() {
+        let target = CanonicalTarget(bundleId: "com.openai.codex", name: "ChatGPT", appPath: "", pid: 1, windowId: 10, windowTitle: "ChatGPT")
+        let chromeOnlyRoot = SemanticNode(
+            stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "ChatGPT", isContainer: true,
+            children: [
+                SemanticNode(stableKey: "c1", rawRole: "AXButton", shortRole: "btn", label: "close", isActionable: true),
+                SemanticNode(stableKey: "c2", rawRole: "AXButton", shortRole: "btn", label: "minimize", isActionable: true),
+                SemanticNode(stableKey: "c3", rawRole: "AXButton", shortRole: "btn", label: "fullscreen", isActionable: true)
+            ]
+        )
+        let blindCap = RawTreeCapture(target: target, windowState: "normal", root: chromeOnlyRoot, visitedNodes: 10, truncatedByBudget: false)
+        XCTAssertTrue(DarwinAXHelpers.isLikelyAxBlind(blindCap))
+
+        let richRoot = SemanticNode(
+            stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "ChatGPT", isContainer: true,
+            children: [
+                SemanticNode(stableKey: "c1", rawRole: "AXButton", shortRole: "btn", label: "close", isActionable: true),
+                SemanticNode(stableKey: "ta1", rawRole: "AXTextArea", shortRole: "ta", label: "Work with Codex", value: "", isActionable: true)
+            ]
+        )
+        let richCap = RawTreeCapture(target: target, windowState: "normal", root: richRoot, visitedNodes: 12, truncatedByBudget: false)
+        XCTAssertFalse(DarwinAXHelpers.isLikelyAxBlind(richCap))
+    }
+
+    func testVisionOcrAndSecure0600PngWriteRoundTrip() throws {
+        // Render an in-memory bitmap containing two crisp text lines at known locations
+        let w = 800, h = 400
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: w, height: h).fill()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.boldSystemFont(ofSize: 42),
+            .foregroundColor: NSColor.black
+        ]
+        // NSGraphicsContext uses bottom-left origin: y=300 is near top, y=80 is near bottom
+        ("AGENT DRIVER READY" as NSString).draw(at: NSPoint(x: 60, y: 300), withAttributes: attrs)
+        ("SUBMIT ORDER" as NSString).draw(at: NSPoint(x: 380, y: 80), withAttributes: attrs)
+        NSGraphicsContext.restoreGraphicsState()
+        let cgImage = try XCTUnwrap(rep.cgImage)
+
+        let sg = DarwinSessionGuard()
+        let ax = DarwinAXHelpers()
+        let input = DarwinInput(sessionGuard: sg, ax: ax)
+        let appWin = DarwinAppWindowService(ax: ax, input: input)
+        let vision = DarwinVisionService(appWindows: appWin)
+
+        // 1. Verify secure 0600 atomic PNG capture write
+        let outPath = "/tmp/agent-driver-vision-test-\(UUID().uuidString).png"
+        defer { try? FileManager.default.removeItem(atPath: outPath) }
+        let outURL = try DarwinVisionService.validateOutputPath(outPath, format: "png", createCapturesDir: false)
+        let byteCount = try vision.writeImage(cgImage, to: outURL, format: "png")
+        XCTAssertGreaterThan(byteCount, 1000)
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: outURL.path)
+        let posixPerms = (fileAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(posixPerms & 0o777, 0o600, "Capture file must enforce strict 0600 permissions")
+
+        // 2. Verify real Apple Vision OCR (@o1, @o2) + negative multi-display coordinate projection
+        let negBounds = RectDTO(x: -1080, y: -908, w: w, h: h)
+        let blocks = try vision.recognizeTextBlocks(
+            cgImage: cgImage, windowBounds: negBounds, languages: ["en-US"], minConfidence: 0.35
+        )
+        XCTAssertGreaterThanOrEqual(blocks.count, 2)
+        XCTAssertEqual(blocks[0].ref, "@o1")
+        XCTAssertEqual(blocks[1].ref, "@o2")
+        XCTAssertTrue(blocks[0].text.uppercased().contains("AGENT DRIVER READY"), "Got: \(blocks[0].text)")
+        XCTAssertTrue(blocks[1].text.uppercased().contains("SUBMIT ORDER"), "Got: \(blocks[1].text)")
+        // Reading order: @o1 (top) must have smaller screenCenterY than @o2 (bottom), both inside negative Display 2 bounds
+        XCTAssertLessThan(blocks[0].screenCenterY, blocks[1].screenCenterY)
+        XCTAssertTrue((-1080..<(-280)).contains(blocks[0].screenCenterX))
+        XCTAssertTrue((-908..<(-508)).contains(blocks[0].screenCenterY))
+        XCTAssertGreaterThan(blocks[1].screenCenterX, blocks[0].screenCenterX)
+    }
 }

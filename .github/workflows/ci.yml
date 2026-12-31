@@ -31,7 +31,30 @@ jobs:
         run: python3 -m json.tool schemas/rpc-v1.json > /dev/null
 
       - name: Shell script syntax check
-        run: bash -n scripts/build-macos.sh scripts/install.sh
+        run: bash -n scripts/build-macos.sh scripts/install.sh scripts/package-macos.sh
+
+      - name: Package macOS arm64 installer archive
+        run: ./scripts/package-macos.sh --out-dir "${{ runner.temp }}/dist"
+
+      - name: Smoke-test offline archive installation (no source checkout required)
+        run: |
+          SMOKE_BASE="${{ runner.temp }}/smoke-base"
+          SMOKE_BIN="${{ runner.temp }}/smoke-bin"
+          AGENT_DRIVER_BASE_DIR="$SMOKE_BASE" AGENT_DRIVER_BIN_DIR="$SMOKE_BIN" \
+            "${{ runner.temp }}/dist/install.sh" --archive "${{ runner.temp }}/dist/agent-driver-darwin-arm64.tar.gz" --no-path
+          codesign --verify --strict "$SMOKE_BASE/AgentDriver.app"
+          test -f "$SMOKE_BASE/driver.version"
+          "$SMOKE_BIN/agent-driver" schema | python3 -m json.tool > /dev/null
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-driver-darwin-arm64
+          path: |
+            ${{ runner.temp }}/dist/agent-driver-darwin-arm64.tar.gz
+            ${{ runner.temp }}/dist/agent-driver-darwin-arm64.tar.gz.sha256
+            ${{ runner.temp }}/dist/install.sh
+          if-no-files-found: error
 
       - name: Evaluator tests and data validation
         run: |

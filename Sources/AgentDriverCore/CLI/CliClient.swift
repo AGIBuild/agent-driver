@@ -225,36 +225,55 @@ public final class CliClient {
 
         let initial = probeTrust()
         if isSatisfied(initial) {
-            emit(["ok": true, "tcc_ax": initial.ax, "tcc_post_event": initial.post, "tcc_screen_recording": initial.screen, "already_granted": true])
+            emit(["ok": true, "app_path": appURL.path, "tcc_ax": initial.ax, "tcc_post_event": initial.post, "tcc_screen_recording": initial.screen, "already_granted": true])
             return ExitCode.ok.rawValue
         }
 
+        _ = try? transport.call(method: "system.request_permissions", params: ["with_vision": withVision], timeoutMs: 3000)
         _ = SystemExec.run("/usr/bin/open", ["-R", appURL.path])
+
+        let totalSteps = withVision ? 3 : 2
+        func emitStep(_ obj: [String: Any]) {
+            fputs(JsonCodec.serialize(obj) + "\n", stderr)
+        }
+
         let deadline = Date().addingTimeInterval(TimeInterval(waitSec))
         var openedAx = false
         var openedInput = false
         var openedScreen = false
-        let totalSteps = withVision ? 3 : 2
+        var reportedAxDone = initial.ax
+        var reportedPostDone = initial.post
 
         while Date() < deadline {
             let status = probeTrust()
+            if status.ax && !reportedAxDone {
+                reportedAxDone = true
+                emitStep(["event": "granted", "permission": "accessibility"])
+            }
+            if status.post && !reportedPostDone {
+                reportedPostDone = true
+                emitStep(["event": "granted", "permission": "input_monitoring"])
+            }
             if isSatisfied(status) {
+                if withVision && status.screen {
+                    emitStep(["event": "granted", "permission": "screen_recording"])
+                }
                 transport.shutdownIfRunning(reason: "upgrade")
-                emit(["ok": true, "tcc_ax": status.ax, "tcc_post_event": status.post, "tcc_screen_recording": status.screen, "daemon_restarted": true])
+                emit(["ok": true, "app_path": appURL.path, "tcc_ax": status.ax, "tcc_post_event": status.post, "tcc_screen_recording": status.screen, "daemon_restarted": true])
                 return ExitCode.ok.rawValue
             }
             let remaining = max(0, Int(deadline.timeIntervalSinceNow))
             if !status.ax && !openedAx {
                 openedAx = true
-                fputs("[1/\(totalSteps)] Accessibility required: enable AgentDriver.app in Privacy & Security -> Accessibility. (\(remaining)s left)\n", stderr)
+                emitStep(["event": "action_required", "step": "1/\(totalSteps)", "permission": "accessibility", "pane": "Privacy & Security -> Accessibility", "app_path": appURL.path, "remaining_sec": remaining])
                 _ = SystemExec.run("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"])
             } else if status.ax && !status.post && !openedInput {
                 openedInput = true
-                fputs("[2/\(totalSteps)] Input Monitoring required: enable AgentDriver.app in Privacy & Security -> Input Monitoring. (\(remaining)s left)\n", stderr)
+                emitStep(["event": "action_required", "step": "2/\(totalSteps)", "permission": "input_monitoring", "pane": "Privacy & Security -> Input Monitoring", "app_path": appURL.path, "remaining_sec": remaining])
                 _ = SystemExec.run("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"])
             } else if withVision && status.ax && status.post && !status.screen && !openedScreen {
                 openedScreen = true
-                fputs("[3/\(totalSteps)] Screen Recording (Opt-in Vision): enable AgentDriver.app in Privacy & Security -> Screen & System Audio Recording. (\(remaining)s left)\n", stderr)
+                emitStep(["event": "action_required", "step": "3/\(totalSteps)", "permission": "screen_recording", "pane": "Privacy & Security -> Screen & System Audio Recording", "app_path": appURL.path, "remaining_sec": remaining])
                 _ = SystemExec.run("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"])
             }
             Thread.sleep(forTimeInterval: 1.5)
@@ -269,8 +288,8 @@ public final class CliClient {
         return fail(
             .timeout,
             "Timed out waiting for macOS TCC consent (\(waitSec)s).",
-            hint: "Enable AgentDriver.app for: \(missing.joined(separator: ", ")), then re-run 'agent-driver doctor'.",
-            data: ["missing_permissions": missing]
+            hint: "Add '\(appURL.path)' via drag-from-Finder or '+' -> Cmd+Shift+G, toggle ON for \(missing.joined(separator: ",")), then run 'agent-driver doctor'.",
+            data: ["missing_permissions": missing, "app_path": appURL.path]
         )
     }
 
@@ -362,18 +381,21 @@ public final class CliClient {
     private func cmdAct() -> Int32 {
         if let rc = validate("act") { return rc }
         guard let target = cliArgs.targetDict() else { return fail(.config, "act requires --app <name|bundle_id> or --pid <pid>.", hint: "Run 'agent-driver act --help' for usage.") }
-        guard let rev = cliArgs.intValue("--rev"), let ref = cliArgs.value("--ref"), let op = normalizedEnumValue("--op") else {
-            return fail(.config, "act requires --rev <n> --ref <@eN> --op <press|toggle|select|focus|set_value|read|scroll_to_visible|increment|decrement|confirm|show_menu|click|double_click|right_click>.")
-        }
-        var params: [String: Any] = ["target": target, "rev": rev, "ref": ref, "op": op, "return_diff": !cliArgs.hasFlag("--no-diff")]
+        let resolvedVal: String?
         do {
-            if let val = try cliArgs.resolveValueArg() { params["value"] = val }
+            resolvedVal = try cliArgs.resolveValueArg()
         } catch let derr as DriverError {
             emit(derr.toCliEnvelope())
             return derr.errorClass.exitCode.rawValue
         } catch {
             return fail(.config, error.localizedDescription)
         }
+        let op = normalizedEnumValue("--op") ?? (resolvedVal != nil ? "set_value" : "press")
+        guard let rev = cliArgs.intValue("--rev"), let ref = cliArgs.value("--ref") else {
+            return fail(.config, "act requires --rev <n> --ref <@eN> (default --op: press, or set_value when --value is set).")
+        }
+        var params: [String: Any] = ["target": target, "rev": rev, "ref": ref, "op": op, "return_diff": !cliArgs.hasFlag("--no-diff")]
+        if let val = resolvedVal { params["value"] = val }
         if let sm = cliArgs.intValue("--settle-ms") { params["settle_ms"] = sm }
         cliArgs.attachCommonParams(&params)
         return invokeRpc("ui.act", params: params)
@@ -382,7 +404,27 @@ public final class CliClient {
     private func cmdInput() -> Int32 {
         if let rc = validate("input") { return rc }
         guard let target = cliArgs.targetDict() else { return fail(.config, "input requires --app <name|bundle_id> or --pid <pid>.", hint: "Run 'agent-driver input --help' for usage.") }
-        guard let op = normalizedEnumValue("--op") else { return fail(.config, "input requires --op type|paste|hotkey|key_press|click_xy|drag_xy|scroll_xy|release_all.") }
+        var resolvedVal: String? = nil
+        do {
+            resolvedVal = try cliArgs.resolveValueArg()
+        } catch let derr as DriverError {
+            emit(derr.toCliEnvelope())
+            return derr.errorClass.exitCode.rawValue
+        } catch {
+            return fail(.config, error.localizedDescription)
+        }
+        let inferredOp: String? = {
+            if cliArgs.value("--path-json") != nil { return "draw_path" }
+            if cliArgs.value("--keys") != nil { return "hotkey" }
+            if resolvedVal != nil || cliArgs.value("--text") != nil { return "type" }
+            if cliArgs.doubleValue("--x") != nil && cliArgs.doubleValue("--y") != nil {
+                return (cliArgs.doubleValue("--dx") != nil || cliArgs.doubleValue("--dy") != nil) ? "drag_xy" : "click_xy"
+            }
+            return nil
+        }()
+        guard let op = normalizedEnumValue("--op") ?? inferredOp else {
+            return fail(.config, "input requires --op <op> (or inferable --text / --keys / --path-json / --x --y).", hint: "Run 'agent-driver input --help' for usage.")
+        }
         var params: [String: Any] = [
             "target": target,
             "op": op,
@@ -390,40 +432,56 @@ public final class CliClient {
             "allow_focus_fallback": !cliArgs.hasFlag("--no-focus-fallback"),
             "return_diff": cliArgs.hasFlag("--return-diff")
         ]
-        do {
-            if let val = try cliArgs.resolveValueArg() ?? cliArgs.value("--text") { params["text"] = val }
-        } catch let derr as DriverError {
-            emit(derr.toCliEnvelope())
-            return derr.errorClass.exitCode.rawValue
-        } catch {
-            return fail(.config, error.localizedDescription)
-        }
+        if let val = resolvedVal ?? cliArgs.value("--text") { params["text"] = val }
         if let keys = cliArgs.value("--keys") { params["keys"] = keys }
-        if let x = cliArgs.intValue("--x") { params["x"] = x }
-        if let y = cliArgs.intValue("--y") { params["y"] = y }
-        if let dx = cliArgs.intValue("--dx") { params["dx"] = dx }
-        if let dy = cliArgs.intValue("--dy") { params["dy"] = dy }
+        if let x = cliArgs.doubleValue("--x") { params["x"] = x }
+        if let y = cliArgs.doubleValue("--y") { params["y"] = y }
+        if let dx = cliArgs.doubleValue("--dx") { params["dx"] = dx }
+        if let dy = cliArgs.doubleValue("--dy") { params["dy"] = dy }
+        if let cs = normalizedEnumValue("--coord-space") { params["coord_space"] = cs }
+        if let btn = normalizedEnumValue("--button") { params["button"] = btn }
+        if let clicks = cliArgs.intValue("--clicks") { params["clicks"] = clicks }
+        if let mods = cliArgs.value("--modifiers") { params["modifiers"] = mods }
+        if let steps = cliArgs.intValue("--steps") { params["steps"] = steps }
+        if let dur = cliArgs.intValue("--duration-ms") { params["duration_ms"] = dur }
+        if let rawPath = cliArgs.value("--path-json") ?? (op == "draw_path" ? resolvedVal : nil) {
+            guard let data = rawPath.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data),
+                  let arr = obj as? [Any] else {
+                return fail(.config, "Invalid JSON array for draw_path (expected [[x,y], ...]).")
+            }
+            params["path"] = arr
+        }
         if let sm = cliArgs.intValue("--settle-ms") { params["settle_ms"] = sm }
         cliArgs.attachCommonParams(&params)
-        return invokeRpc("ui.input", params: params)
+        let rpcTimeout = max(10000, (cliArgs.intValue("--duration-ms") ?? 0) + 10000)
+        return invokeRpc("ui.input", params: params, timeoutMs: rpcTimeout)
     }
 
     private func cmdWait() -> Int32 {
         if let rc = validate("wait") { return rc }
         let watchFile = cliArgs.value("--watch-file")
-        let defaultUntil = (watchFile != nil) ? "file_change" : "ax_change"
+        let waitText = cliArgs.value("--text")
+        let waitIdleMs = cliArgs.intValue("--idle-ms")
+        let defaultUntil: String = {
+            if watchFile != nil { return "file_change" }
+            if waitText != nil { return "text" }
+            if waitIdleMs != nil { return "human_idle" }
+            return "ax_change"
+        }()
         let until = normalizedEnumValue("--until") ?? defaultUntil
-        let isFileWait = (watchFile != nil) || until == "file_change" || until == "file_changed"
+        let isTargetOptional = (watchFile != nil) || until == "file_change" || until == "file_changed" || until == "human_idle"
         let target = cliArgs.targetDict()
-        if !isFileWait && target == nil {
-            return fail(.config, "wait requires --app <name|bundle_id> or --pid <pid> (or --until file_change --watch-file <path>).", hint: "Run 'agent-driver wait --help' for usage.")
+        if !isTargetOptional && target == nil {
+            return fail(.config, "wait requires --app <name|bundle_id> or --pid <pid> (or --watch-file / --idle-ms / --until human_idle).", hint: "Run 'agent-driver wait --help' for usage.")
         }
         let timeoutMs = cliArgs.intValue("--timeout-ms") ?? 10000
         let stallMs = cliArgs.intValue("--stall-ms") ?? 5000
         var params: [String: Any] = ["until": until, "timeout_ms": timeoutMs, "stall_ms": stallMs]
+        if let idleMs = waitIdleMs { params["idle_ms"] = idleMs }
         if let target = target { params["target"] = target }
         if let wf = watchFile { params["watch_file"] = wf }
-        if let txt = cliArgs.value("--text") { params["text"] = txt }
+        if let txt = waitText { params["text"] = txt }
         cliArgs.attachCommonParams(&params)
         return invokeRpc("ui.wait", params: params, timeoutMs: timeoutMs + 5000)
     }
@@ -508,7 +566,7 @@ public final class CliClient {
             }
             if let conf = cliArgs.doubleValue("--min-confidence") { params["min_confidence"] = conf }
             cliArgs.attachCommonParams(&params)
-            return invokeRpc("vision.ocr", params: params, timeoutMs: 20000)
+            return invokeRpc("vision.ocr", params: params, timeoutMs: 45000)
         default:
             return fail(.config, "Unknown vision action '\(action)'. Expected capture|ocr.")
         }

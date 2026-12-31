@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -14,27 +20,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Run tests
         run: swift test -Xswiftc -warnings-as-errors
 
-      - name: Build & bundle AgentDriver.app
-        env:
-          AGENT_DRIVER_VERSION: ${{ github.ref_name }}
-          AGENT_DRIVER_APP_DIR: ${{ runner.temp }}/release/AgentDriver.app
-          AGENT_DRIVER_BIN_DIR: ${{ runner.temp }}/bin
-        run: ./scripts/build-macos.sh
+      - name: Package AgentDriver.app installer archive & checksum
+        run: ./scripts/package-macos.sh --out-dir "${{ runner.temp }}/release" --version "${{ steps.meta.outputs.tag }}"
 
-      - name: Package tarball & SHA-256 checksum
-        working-directory: ${{ runner.temp }}/release
+      - name: Smoke-test offline archive installation
         run: |
-          tar -czf agent-driver-darwin-arm64.tar.gz AgentDriver.app
-          shasum -a 256 agent-driver-darwin-arm64.tar.gz > agent-driver-darwin-arm64.tar.gz.sha256
+          SMOKE_BASE="${{ runner.temp }}/smoke-base"
+          SMOKE_BIN="${{ runner.temp }}/smoke-bin"
+          AGENT_DRIVER_BASE_DIR="$SMOKE_BASE" AGENT_DRIVER_BIN_DIR="$SMOKE_BIN" \
+            "${{ runner.temp }}/release/install.sh" --archive "${{ runner.temp }}/release/agent-driver-darwin-arm64.tar.gz" --no-path
+          codesign --verify --strict "$SMOKE_BASE/AgentDriver.app"
+          "$SMOKE_BIN/agent-driver" schema | python3 -m json.tool > /dev/null
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
           files: |
             ${{ runner.temp }}/release/agent-driver-darwin-arm64.tar.gz
             ${{ runner.temp }}/release/agent-driver-darwin-arm64.tar.gz.sha256
+            ${{ runner.temp }}/release/install.sh
             schemas/rpc-v1.json
           generate_release_notes: true

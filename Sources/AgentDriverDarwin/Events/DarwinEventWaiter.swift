@@ -390,7 +390,7 @@ public final class DarwinEventWaiter {
             if normUntil == "idle" && count > 0 && idleSinceLastMs >= idleQuietMs {
                 return WaitResult(matched: true, until: "ax_idle", elapsedMs: Int(Date().timeIntervalSince(start) * 1000), eventsSeen: count, lastActivityAt: JsonCodec.isoNow())
             }
-            if let needle = textNeedle, !needle.isEmpty, Date().timeIntervalSince(lastTextCheckAt) >= 0.1 {
+            if let needle = textNeedle, !needle.isEmpty, Date().timeIntervalSince(lastTextCheckAt) >= 0.25 {
                 lastTextCheckAt = Date()
                 if textCheck() {
                     return WaitResult(matched: true, until: "text_matched", elapsedMs: Int(Date().timeIntervalSince(start) * 1000), eventsSeen: count, lastActivityAt: JsonCodec.isoNow())

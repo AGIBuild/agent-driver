@@ -220,6 +220,30 @@ public final class DarwinAXHelpers {
         return false
     }
 
+    /// Returns true when a window capture contains only window chrome / empty wrappers and no real UI content.
+    public static func isLikelyAxBlind(_ capture: RawTreeCapture) -> Bool {
+        let chromeLabels: Set<String> = ["close", "minimize", "fullscreen", "zoom", "toolbar"]
+        var contentNodes = 0
+        func walk(_ node: SemanticNode, depth: Int) {
+            if contentNodes >= 3 { return }
+            if depth > 0 {
+                let valEmpty = (node.value ?? "").isEmpty
+                let isChromeBtn = node.shortRole == "btn" && chromeLabels.contains(node.label.lowercased())
+                let isEmptyWrapper = ["grp", "scroll", "web", "split", "win"].contains(node.shortRole)
+                    && valEmpty
+                    && (node.label.isEmpty || node.label == capture.root.label || node.label.lowercased().hasPrefix("notifications"))
+                if !isChromeBtn && !isEmptyWrapper && (node.isActionable || !valEmpty || !node.label.isEmpty) {
+                    contentNodes += 1
+                }
+            }
+            for child in node.children {
+                walk(child, depth: depth + 1)
+            }
+        }
+        walk(capture.root, depth: 0)
+        return capture.visitedNodes <= 7 || (capture.visitedNodes <= 20 && contentNodes == 0)
+    }
+
     public static func cleanLabel(_ raw: String?) -> String {
         guard let raw = raw else { return "" }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)

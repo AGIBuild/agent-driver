@@ -632,4 +632,32 @@ final class CoreConformanceTests: XCTestCase {
         XCTAssertEqual(blocks?.first?["ref"] as? String, "@o1")
         XCTAssertEqual(blocks?.first?["text"] as? String, "Submit")
     }
+
+    func testRouterWaitHumanIdleAndInvalidIdleMs() {
+        let driver = MockPlatformDriver()
+        let router = makeRouter(driver)
+
+        // Immediate match when humanIdleMs >= idle_ms (target optional)
+        driver.mockHumanIdleMs = 4500
+        let (okResp, _) = router.handle(reqId: "hi1", method: "ui.wait", params: [
+            "until": "human_idle", "idle_ms": 3000, "timeout_ms": 500
+        ], peerPid: 1)
+        let okRes = okResp["result"] as? [String: Any]
+        XCTAssertEqual(okRes?["matched"] as? Bool, true)
+        XCTAssertEqual(okRes?["until"] as? String, "human_idle")
+        XCTAssertEqual(okRes?["human_idle_ms"] as? Int, 4500)
+
+        // Timeout when human remains active
+        driver.mockHumanIdleMs = 200
+        let (toResp, _) = router.handle(reqId: "hi2", method: "ui.wait", params: [
+            "until": "human_idle", "idle_ms": 3000, "timeout_ms": 220
+        ], peerPid: 1)
+        XCTAssertEqual((toResp["error"] as? [String: Any])?["code"] as? Int, ErrorClass.timeout.rpcCode)
+
+        // Invalid idle_ms < 100 fails closed with config
+        let (badResp, _) = router.handle(reqId: "hi3", method: "ui.wait", params: [
+            "until": "human_idle", "idle_ms": 50
+        ], peerPid: 1)
+        XCTAssertEqual((badResp["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
+    }
 }

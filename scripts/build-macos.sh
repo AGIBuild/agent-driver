@@ -87,6 +87,14 @@ codesign --verify --strict "$APP_DIR"
 ln -sf "$APP_DIR/Contents/MacOS/agent-driver" "$BIN_SYMLINK_DIR/agent-driver"
 printf "%s\n" "${VERSION}+${SRC_SHA}" > "$(dirname "$APP_DIR")/driver.version"
 
-echo "[ok] Installed: $APP_DIR"
-echo "[ok] Symlink:   $BIN_SYMLINK_DIR/agent-driver"
-echo "[ok] Version:   ${VERSION}+${SRC_SHA}"
+echo "[ok] app=$APP_DIR"
+echo "[ok] bin=$BIN_SYMLINK_DIR/agent-driver"
+echo "[ok] version=${VERSION}+${SRC_SHA}"
+
+if [[ ":$PATH:" != *":$BIN_SYMLINK_DIR:"* ]]; then
+  SHELL_RC="$HOME/.zshrc"
+  [[ "${SHELL:-}" == *"bash" ]] && SHELL_RC="$HOME/.bash_profile"
+  echo "[path] echo 'export PATH=\"$BIN_SYMLINK_DIR:\$PATH\"' >> \"$SHELL_RC\" && source \"$SHELL_RC\""
+fi
+echo "[next] $BIN_SYMLINK_DIR/agent-driver grant"
+echo "[next] $BIN_SYMLINK_DIR/agent-driver doctor"

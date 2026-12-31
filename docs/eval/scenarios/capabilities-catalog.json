@@ -64,6 +64,20 @@
       "failure_pattern": "越界 `click_xy` 绕过宿主自控保护、悬空符号链接逃逸 `/tmp`、`kqueue` 漏检原子保存 `NOTE_DELETE`、并发同 key 幂等竞态",
       "mandatory_assertion": "越界坐标/悬空符号链接/非有限浮点均 fail-closed `-32001`，`kqueue` 原子保存 `< 1500ms` 唤醒，同 key 并发请求返 `-32008`",
       "covered_by": ["S5", "S6", "S9"]
+    },
+    {
+      "id": "CAP-HUMAN-IDLE-RECOVERY",
+      "title": "Human Idle Waiting & Session Drift Recovery",
+      "failure_pattern": "人类中途接管并切换会话后，Agent 抢焦点、消耗 Token 轮询等待或将后续轮次误发到被切走的既有会话",
+      "mandatory_assertion": "`wait --until human_idle` 零 Token 阻塞至 `human_idle_ms >= idle_threshold_ms`；空闲恢复后校验会话标题锚点，检测到漂移即拒发并切回原会话二次校验后继续",
+      "covered_by": ["S10"]
+    },
+    {
+      "id": "CAP-DRAW-PATH-COORDS",
+      "title": "Continuous Multi-Point Draw Path & Multi-Display Coord Spaces",
+      "failure_pattern": "单跳 `drag_xy` 无法绘制平滑连续曲线/临摹轨迹，或跨多屏负坐标时屏幕绝对坐标换算错位/越界",
+      "mandatory_assertion": "`input --op draw_path` 支持 `--coord-space screen|window|normalized` 平滑插值连续拖拽，越界/非法归一化坐标 fail-closed `-32001`，且受 `HeldInputRegistry` 与 `kill-switch` 保护零卡键",
+      "covered_by": ["S11"]
     }
   ]
 }

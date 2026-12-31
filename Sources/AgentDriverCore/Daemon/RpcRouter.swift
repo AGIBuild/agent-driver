@@ -178,6 +178,12 @@ public final class RpcRouter {
             return ["ok": true, "killed": true, "released_inputs": true]
         }
 
+        register("system.request_permissions", isControl: true) { [unowned self] ctx in
+            let withVision = (ctx.params["with_vision"] as? Bool) ?? false
+            let perms = self.driver.requestPermissionPrompts(withVision: withVision)
+            return ["ok": true, "permissions": perms.toDict()]
+        }
+
         register("system.shutdown", isControl: true) { ctx in
             ["ok": true, "shutting_down": true, "daemon_pid": Int(getpid()), "reason": (ctx.params["reason"] as? String) ?? "manual"]
         }
@@ -469,7 +475,9 @@ public final class RpcRouter {
                 defer { settleSession?.cancel() }
 
                 let baseRev = self.snapshots.currentRev(pid: resolved.pid, windowId: winInfo.windowId)
-                let outcome = try self.driver.performInput(target: resolved, op: op, params: ctx.params, guards: ctx.guards)
+                var inputParams = ctx.params
+                inputParams["_window_bounds"] = winInfo.bounds.toDict()
+                let outcome = try self.driver.performInput(target: resolved, op: op, params: inputParams, guards: ctx.guards, cancelFlag: ctx.isCancelled)
                 if returnDiff {
                     let actedTargetQ = TargetQuery(pid: resolved.pid, windowId: resolved.windowId)
                     var extra = outcome.toDict()
@@ -521,11 +529,12 @@ public final class RpcRouter {
         case "idle": until = "idle"
         case "text", "text_appears": until = "text"
         case "file_change", "file_changed": until = "file_change"
+        case "human_idle": until = "human_idle"
         default:
             throw DriverError(
                 .config,
                 "Unsupported wait --until condition '\(rawUntil)'.",
-                hint: "Valid --until values: ax_change, idle, text (requires --text), file_change (requires --watch-file <path>)."
+                hint: "Valid --until values: ax_change, idle, text (requires --text), file_change (requires --watch-file <path>), human_idle."
             )
         }
 
@@ -548,6 +557,44 @@ public final class RpcRouter {
 
         let timeoutMs = (ctx.params["timeout_ms"] as? NSNumber)?.intValue ?? 10000
         let stallMs = (ctx.params["stall_ms"] as? NSNumber)?.intValue ?? 5000
+
+        if until == "human_idle" {
+            let idleMs = (ctx.params["idle_ms"] as? NSNumber)?.intValue ?? 3000
+            guard idleMs >= 100 else {
+                throw DriverError(.config, "wait --until human_idle requires --idle-ms >= 100.")
+            }
+            let start = Date()
+            let deadline = start.addingTimeInterval(Double(max(100, timeoutMs)) / 1000.0)
+            while true {
+                if ctx.isCancelled() {
+                    throw DriverError(.actionFailed, "Wait cancelled by kill_switch or daemon shutdown.")
+                }
+                let curIdle = driver.humanIdleMs()
+                if curIdle >= idleMs {
+                    let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+                    return [
+                        "ok": true,
+                        "matched": true,
+                        "until": "human_idle",
+                        "elapsed_ms": elapsed,
+                        "events_seen": 0,
+                        "human_idle_ms": curIdle,
+                        "idle_threshold_ms": idleMs,
+                        "last_activity_at": JsonCodec.isoNow()
+                    ]
+                }
+                if Date() >= deadline {
+                    throw DriverError(
+                        .timeout,
+                        "Human input remained active (human_idle_ms=\(curIdle) < \(idleMs)) after \(timeoutMs)ms.",
+                        hint: "Increase --timeout-ms or lower --idle-ms.",
+                        data: ["human_idle_ms": curIdle, "idle_threshold_ms": idleMs]
+                    )
+                }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+
         let hasTarget = (ctx.params["target"] != nil)
 
         if until == "file_change" && !hasTarget {

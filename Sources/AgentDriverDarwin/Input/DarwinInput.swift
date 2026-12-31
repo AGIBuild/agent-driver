@@ -234,13 +234,129 @@ public final class DarwinInput {
         )
     }
 
-    public func performInput(target: CanonicalTarget, op: String, params: [String: Any], guards: GuardContext) throws -> InputOutcome {
+    public static func resolveScreenPoint(
+        x: Double,
+        y: Double,
+        coordSpace: String,
+        windowBounds: RectDTO?
+    ) throws -> CGPoint {
+        guard x.isFinite, y.isFinite else {
+            throw DriverError(.config, "Coordinates x and y must be finite numbers.")
+        }
+        switch coordSpace.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "", "screen":
+            return CGPoint(x: x, y: y)
+        case "window":
+            guard let wb = windowBounds, wb.w > 0, wb.h > 0 else {
+                throw DriverError(.config, "coord_space=window requires valid target window bounds.")
+            }
+            return CGPoint(x: Double(wb.x) + x, y: Double(wb.y) + y)
+        case "normalized":
+            guard let wb = windowBounds, wb.w > 0, wb.h > 0 else {
+                throw DriverError(.config, "coord_space=normalized requires valid target window bounds.")
+            }
+            guard (0.0...1.0).contains(x), (0.0...1.0).contains(y) else {
+                throw DriverError(.config, "Normalized coordinates must be in [0.0, 1.0], got (\(x), \(y)).")
+            }
+            // Clamp slightly inside right/bottom edge so x=1.0/y=1.0 stays strictly within CGRect.contains
+            let maxX = max(0.0, Double(wb.w - 1))
+            let maxY = max(0.0, Double(wb.h - 1))
+            return CGPoint(x: Double(wb.x) + x * maxX, y: Double(wb.y) + y * maxY)
+        default:
+            throw DriverError(.config, "Unsupported coord_space '\(coordSpace)'. Expected screen|window|normalized.")
+        }
+    }
+
+    public static func parseMouseButton(_ raw: String?) throws -> CGMouseButton {
+        let norm = (raw ?? "left").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch norm {
+        case "", "left": return .left
+        case "right": return .right
+        case "center", "middle": return .center
+        default: throw DriverError(.config, "Unsupported mouse button '\(norm)'. Expected left|right|center.")
+        }
+    }
+
+    public static func parseModifiers(_ raw: String?) throws -> CGEventFlags {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return [] }
+        let tokens = raw.lowercased().split { $0 == "," || $0 == "+" }.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var flags: CGEventFlags = []
+        for tok in tokens {
+            switch tok {
+            case "cmd", "command", "meta", "super": flags.insert(.maskCommand)
+            case "ctrl", "control": flags.insert(.maskControl)
+            case "opt", "option", "alt": flags.insert(.maskAlternate)
+            case "shift": flags.insert(.maskShift)
+            default:
+                throw DriverError(.config, "Unsupported modifier '\(tok)'. Expected cmd|ctrl|opt|shift.")
+            }
+        }
+        return flags
+    }
+
+    public static func interpolatePolyline(_ waypoints: [CGPoint], stepsPerSegment: Int, maxTotalPoints: Int = 4000) -> [CGPoint] {
+        guard waypoints.count >= 2 else { return waypoints }
+        let segCount = waypoints.count - 1
+        let safeSteps = max(1, min(stepsPerSegment, max(1, maxTotalPoints / max(1, segCount))))
+        var out: [CGPoint] = [waypoints[0]]
+        out.reserveCapacity(min(maxTotalPoints, segCount * safeSteps + 1))
+        for i in 0..<segCount {
+            let a = waypoints[i]
+            let b = waypoints[i + 1]
+            for s in 1...safeSteps {
+                let t = Double(s) / Double(safeSteps)
+                out.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            }
+        }
+        return out
+    }
+
+    /// Adaptive polyline interpolation: ~1 step per 24 pts (clamped 1..24) when `explicitSteps` is omitted,
+    /// so sparse shapes draw smoothly without requiring `--steps` while dense curves keep 1:1 fidelity.
+    public static func interpolatePolylineAdaptive(_ waypoints: [CGPoint], explicitSteps: Int?, maxTotalPoints: Int = 4000) -> [CGPoint] {
+        if let s = explicitSteps {
+            return interpolatePolyline(waypoints, stepsPerSegment: max(1, min(s, 50)), maxTotalPoints: maxTotalPoints)
+        }
+        guard waypoints.count >= 2 else { return waypoints }
+        let segCount = waypoints.count - 1
+        let maxPerSeg = max(1, min(24, maxTotalPoints / max(1, segCount)))
+        var out: [CGPoint] = [waypoints[0]]
+        for i in 0..<segCount {
+            let a = waypoints[i]
+            let b = waypoints[i + 1]
+            let dist = hypot(b.x - a.x, b.y - a.y)
+            let steps = max(1, min(maxPerSeg, Int((dist / 24.0).rounded(.up))))
+            for s in 1...steps {
+                let t = Double(s) / Double(steps)
+                out.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            }
+        }
+        return out
+    }
+
+    private static func mouseEventTypes(for button: CGMouseButton) -> (down: CGEventType, drag: CGEventType, up: CGEventType) {
+        switch button {
+        case .right: return (.rightMouseDown, .rightMouseDragged, .rightMouseUp)
+        case .center: return (.otherMouseDown, .otherMouseDragged, .otherMouseUp)
+        default: return (.leftMouseDown, .leftMouseDragged, .leftMouseUp)
+        }
+    }
+
+    public func performInput(
+        target: CanonicalTarget,
+        op: String,
+        params: [String: Any],
+        guards: GuardContext,
+        cancelFlag: @escaping () -> Bool = { false }
+    ) throws -> InputOutcome {
         guard CGPreflightPostEventAccess() else {
             throw DriverError(.permission, "Input Monitoring (PostEvent) permission is not granted for AgentDriver.app.", hint: "Run: agent-driver grant --wait-sec 120")
         }
 
         let restoreFocus = (params["restore_focus"] as? Bool) ?? true
         let allowFocusFallback = (params["allow_focus_fallback"] as? Bool) ?? true
+        let coordSpace = (params["coord_space"] as? String) ?? "screen"
+        let winBounds = RectDTO.fromDict(params["_window_bounds"] as? [String: Any])
 
         switch op {
         case "type":
@@ -266,16 +382,61 @@ public final class DarwinInput {
             try ensureTargetWindowMain(target: target)
             return try sendKeyCombo(pid: target.pid, combo: keys)
 
+        case "key_down", "key_up":
+            guard let keys = params["keys"] as? String, !keys.isEmpty else {
+                throw DriverError(.config, "ui.input op=\(op) requires 'keys'.")
+            }
+            try ensureTargetWindowMain(target: target)
+            return try sendKeyEdge(pid: target.pid, combo: keys, isDown: op == "key_down")
+
+        case "move_xy":
+            guard let x = (params["x"] as? NSNumber)?.doubleValue,
+                  let y = (params["y"] as? NSNumber)?.doubleValue else {
+                throw DriverError(.config, "ui.input op=move_xy requires 'x' and 'y'.")
+            }
+            let pt = try Self.resolveScreenPoint(x: x, y: y, coordSpace: coordSpace, windowBounds: winBounds)
+            let focus = try withUnoccludedPoint(target: target, point: pt, allowFocusFallback: allowFocusFallback, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle) {
+                if let moveEv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
+                    moveEv.post(tap: .cghidEventTap)
+                }
+            }
+            return InputOutcome(methodUsed: "cg_move_xy", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
+
         case "click_xy":
             guard let x = (params["x"] as? NSNumber)?.doubleValue,
                   let y = (params["y"] as? NSNumber)?.doubleValue else {
-                throw DriverError(.config, "ui.input op=click_xy requires integer 'x' and 'y'.")
+                throw DriverError(.config, "ui.input op=click_xy requires 'x' and 'y'.")
             }
-            let pt = CGPoint(x: x, y: y)
+            let button = try Self.parseMouseButton(params["button"] as? String)
+            let modifiers = try Self.parseModifiers(params["modifiers"] as? String)
+            let clicks = (params["clicks"] as? NSNumber)?.intValue ?? 1
+            guard (1...3).contains(clicks) else {
+                throw DriverError(.config, "ui.input op=click_xy '--clicks' must be 1, 2, or 3.")
+            }
+            let pt = try Self.resolveScreenPoint(x: x, y: y, coordSpace: coordSpace, windowBounds: winBounds)
             let focus = try withUnoccludedPoint(target: target, point: pt, allowFocusFallback: allowFocusFallback, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle) {
-                try clickPoint(pt, button: .left, clickCount: 1)
+                try self.clickPoint(pt, button: button, clickCount: clicks, flags: modifiers)
             }
             return InputOutcome(methodUsed: "cg_click_xy", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
+
+        case "mouse_down", "mouse_up":
+            guard let x = (params["x"] as? NSNumber)?.doubleValue,
+                  let y = (params["y"] as? NSNumber)?.doubleValue else {
+                throw DriverError(.config, "ui.input op=\(op) requires 'x' and 'y'.")
+            }
+            let button = try Self.parseMouseButton(params["button"] as? String)
+            let modifiers = try Self.parseModifiers(params["modifiers"] as? String)
+            let pt = try Self.resolveScreenPoint(x: x, y: y, coordSpace: coordSpace, windowBounds: winBounds)
+            let evTypes = Self.mouseEventTypes(for: button)
+            let isDown = (op == "mouse_down")
+            let focus = try withUnoccludedPoint(target: target, point: pt, allowFocusFallback: allowFocusFallback, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle) {
+                if let ev = CGEvent(mouseEventSource: nil, mouseType: isDown ? evTypes.down : evTypes.up, mouseCursorPosition: pt, mouseButton: button) {
+                    ev.flags = modifiers
+                    if isDown { self.recordMouseDown(button) } else { self.recordMouseUp(button) }
+                    ev.post(tap: .cghidEventTap)
+                }
+            }
+            return InputOutcome(methodUsed: "cg_\(op)", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
 
         case "scroll_xy":
             guard let x = (params["x"] as? NSNumber)?.doubleValue,
@@ -284,7 +445,7 @@ public final class DarwinInput {
             }
             let dx = (params["dx"] as? NSNumber)?.int32Value ?? 0
             let dy = (params["dy"] as? NSNumber)?.int32Value ?? -3
-            let pt = CGPoint(x: x, y: y)
+            let pt = try Self.resolveScreenPoint(x: x, y: y, coordSpace: coordSpace, windowBounds: winBounds)
             let focus = try withUnoccludedPoint(target: target, point: pt, allowFocusFallback: allowFocusFallback, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle) {
                 if let moveEv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) { moveEv.post(tap: .cghidEventTap) }
                 if let scrollEv = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) { scrollEv.post(tap: .cghidEventTap) }
@@ -295,27 +456,164 @@ public final class DarwinInput {
             guard let x = (params["x"] as? NSNumber)?.doubleValue,
                   let y = (params["y"] as? NSNumber)?.doubleValue,
                   let dx = (params["dx"] as? NSNumber)?.doubleValue,
-                  let dy = (params["dy"] as? NSNumber)?.doubleValue else {
-                throw DriverError(.config, "ui.input op=drag_xy requires 'x', 'y', 'dx', 'dy'.")
+                  let dy = (params["dy"] as? NSNumber)?.doubleValue,
+                  dx.isFinite, dy.isFinite else {
+                throw DriverError(.config, "ui.input op=drag_xy requires finite 'x', 'y', 'dx', 'dy'.")
             }
-            let p0 = CGPoint(x: x, y: y)
-            let p1 = CGPoint(x: x + dx, y: y + dy)
-            let focus = try withUnoccludedPoints(target: target, points: [p0, p1], allowFocusFallback: allowFocusFallback, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle) {
-                self.recordMouseDown(.left)
-                defer {
-                    if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p1, mouseButton: .left) { up.post(tap: .cghidEventTap) }
-                    self.recordMouseUp(.left)
-                }
-                if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p0, mouseButton: .left) { down.post(tap: .cghidEventTap) }
-                Thread.sleep(forTimeInterval: 0.03)
-                if let drag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: p1, mouseButton: .left) { drag.post(tap: .cghidEventTap) }
-                Thread.sleep(forTimeInterval: 0.03)
-            }
+            let button = try Self.parseMouseButton(params["button"] as? String)
+            let modifiers = try Self.parseModifiers(params["modifiers"] as? String)
+            let steps = max(1, min((params["steps"] as? NSNumber)?.intValue ?? 12, 200))
+            let durationMs = max(10, min((params["duration_ms"] as? NSNumber)?.intValue ?? 120, 30000))
+            let p0 = try Self.resolveScreenPoint(x: x, y: y, coordSpace: coordSpace, windowBounds: winBounds)
+            let p1 = try Self.resolveScreenPoint(x: x + dx, y: y + dy, coordSpace: coordSpace, windowBounds: winBounds)
+            let stroke = Self.interpolatePolyline([p0, p1], stepsPerSegment: steps)
+            let focus = try performStroke(
+                target: target,
+                points: stroke,
+                guardPoints: [p0, p1],
+                button: button,
+                modifiers: modifiers,
+                durationMs: durationMs,
+                allowFocusFallback: allowFocusFallback,
+                restoreFocus: restoreFocus,
+                ignoreHumanIdle: guards.ignoreHumanIdle,
+                cancelFlag: cancelFlag
+            )
             return InputOutcome(methodUsed: "cg_drag_xy", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
+
+        case "draw_path":
+            guard let rawArr = params["path"] as? [Any], rawArr.count >= 2 else {
+                throw DriverError(.config, "ui.input op=draw_path requires 'path' array with at least 2 [x,y] points.")
+            }
+            guard rawArr.count <= 2000 else {
+                throw DriverError(.config, "ui.input op=draw_path supports at most 2000 waypoints (got \(rawArr.count)).")
+            }
+            var waypoints: [CGPoint] = []
+            waypoints.reserveCapacity(rawArr.count)
+            for (idx, item) in rawArr.enumerated() {
+                let rx: Double
+                let ry: Double
+                if let pair = item as? [Any], pair.count == 2,
+                   let px = (pair[0] as? NSNumber)?.doubleValue,
+                   let py = (pair[1] as? NSNumber)?.doubleValue {
+                    rx = px; ry = py
+                } else if let dict = item as? [String: Any],
+                          let px = (dict["x"] as? NSNumber)?.doubleValue,
+                          let py = (dict["y"] as? NSNumber)?.doubleValue {
+                    rx = px; ry = py
+                } else {
+                    throw DriverError(.config, "Invalid draw_path waypoint at index \(idx); expected [x, y] or {\"x\": ..., \"y\": ...}.")
+                }
+                waypoints.append(try Self.resolveScreenPoint(x: rx, y: ry, coordSpace: coordSpace, windowBounds: winBounds))
+            }
+            let button = try Self.parseMouseButton(params["button"] as? String)
+            let modifiers = try Self.parseModifiers(params["modifiers"] as? String)
+            let explicitSteps = (params["steps"] as? NSNumber)?.intValue
+            let stroke = Self.interpolatePolylineAdaptive(waypoints, explicitSteps: explicitSteps)
+            let defaultDur = max(120, min(5000, stroke.count * 8))
+            let durationMs = max(10, min((params["duration_ms"] as? NSNumber)?.intValue ?? defaultDur, 30000))
+            let focus = try performStroke(
+                target: target,
+                points: stroke,
+                guardPoints: waypoints,
+                button: button,
+                modifiers: modifiers,
+                durationMs: durationMs,
+                allowFocusFallback: allowFocusFallback,
+                restoreFocus: restoreFocus,
+                ignoreHumanIdle: guards.ignoreHumanIdle,
+                cancelFlag: cancelFlag
+            )
+            return InputOutcome(methodUsed: "cg_draw_path", focusSwitched: focus.focusSwitched, focusRestored: focus.focusRestored, clipboardRestored: false)
 
         default:
             throw DriverError(.config, "Unsupported ui.input op '\(op)'.")
         }
+    }
+
+    private func performStroke(
+        target: CanonicalTarget,
+        points: [CGPoint],
+        guardPoints: [CGPoint],
+        button: CGMouseButton,
+        modifiers: CGEventFlags,
+        durationMs: Int,
+        allowFocusFallback: Bool,
+        restoreFocus: Bool,
+        ignoreHumanIdle: Bool,
+        cancelFlag: @escaping () -> Bool
+    ) throws -> (focusSwitched: Bool, focusRestored: Bool) {
+        guard let first = points.first, points.count >= 2 else {
+            throw DriverError(.config, "Stroke requires at least 2 points.")
+        }
+        let evTypes = Self.mouseEventTypes(for: button)
+        let stepDelay = Double(durationMs) / 1000.0 / Double(max(1, points.count - 1))
+
+        return try withUnoccludedPoints(
+            target: target,
+            points: guardPoints,
+            allowFocusFallback: allowFocusFallback,
+            restoreFocus: restoreFocus,
+            ignoreHumanIdle: ignoreHumanIdle
+        ) {
+            var lastPt = first
+            if let moveEv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: first, mouseButton: button) {
+                moveEv.flags = modifiers
+                moveEv.post(tap: .cghidEventTap)
+            }
+            self.recordMouseDown(button)
+            defer {
+                if let up = CGEvent(mouseEventSource: nil, mouseType: evTypes.up, mouseCursorPosition: lastPt, mouseButton: button) {
+                    up.flags = modifiers
+                    up.post(tap: .cghidEventTap)
+                }
+                self.recordMouseUp(button)
+            }
+            if let down = CGEvent(mouseEventSource: nil, mouseType: evTypes.down, mouseCursorPosition: first, mouseButton: button) {
+                down.flags = modifiers
+                down.post(tap: .cghidEventTap)
+            }
+            for pt in points.dropFirst() {
+                if cancelFlag() {
+                    throw DriverError(.actionFailed, "Pointer stroke cancelled by kill_switch or daemon shutdown.")
+                }
+                if stepDelay > 0 {
+                    Thread.sleep(forTimeInterval: stepDelay)
+                }
+                lastPt = pt
+                if let drag = CGEvent(mouseEventSource: nil, mouseType: evTypes.drag, mouseCursorPosition: pt, mouseButton: button) {
+                    drag.flags = modifiers
+                    drag.post(tap: .cghidEventTap)
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.015)
+        }
+    }
+
+    private func sendKeyEdge(pid: Int32, combo: String, isDown: Bool) throws -> InputOutcome {
+        let tokens = combo.lowercased().split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }
+        var flags: CGEventFlags = []
+        var keyToken: String? = nil
+        for tok in tokens {
+            switch tok {
+            case "cmd", "command", "meta", "super": flags.insert(.maskCommand)
+            case "ctrl", "control": flags.insert(.maskControl)
+            case "opt", "option", "alt": flags.insert(.maskAlternate)
+            case "shift": flags.insert(.maskShift)
+            default: keyToken = tok
+            }
+        }
+        guard let k = keyToken, let keyCode = Self.keyCodeFor(k) else {
+            throw DriverError(.config, "Unsupported key token in '\(combo)'.")
+        }
+        let src = CGEventSource(stateID: .privateState)
+        guard let ev = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: isDown) else {
+            throw DriverError(.actionFailed, "Failed to construct key CGEvent.")
+        }
+        ev.flags = flags
+        if isDown { recordKeyDown(keyCode) } else { recordKeyUp(keyCode) }
+        ev.postToPid(pid)
+        return InputOutcome(methodUsed: isDown ? "post_to_pid_key_down" : "post_to_pid_key_up", focusSwitched: false, focusRestored: false, clipboardRestored: false)
     }
 
     /// Splits a line into bounded UTF-16 chunks without ever splitting a surrogate pair (e.g. Emoji).
@@ -413,6 +711,10 @@ public final class DarwinInput {
         let writtenChangeCount = clipboardGuard.writeTemporaryText(text)
         var clipboardRestored = false
         do {
+            if focusSwitched {
+                // Allow newly activated Chromium/Electron/AppKit renderers to claim first-responder before Cmd+V.
+                Thread.sleep(forTimeInterval: 0.06)
+            }
             guard ax.frontmostPid() == targetPid else {
                 throw DriverError(
                     .humanOverride,
@@ -421,7 +723,8 @@ public final class DarwinInput {
                 )
             }
             try postVirtualKeyToHid(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
-            Thread.sleep(forTimeInterval: 0.14)
+            // Wait long enough for multi-process Electron/Chromium renderers to read NSPasteboard before restoring.
+            Thread.sleep(forTimeInterval: focusSwitched ? 0.24 : 0.16)
         } catch {
             _ = clipboardGuard.restore(savedClipboard, expectedChangeCount: writtenChangeCount)
             if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.frontmostPid() == targetPid {
@@ -500,13 +803,14 @@ public final class DarwinInput {
         recordKeyUp(keyCode)
     }
 
-    public func clickPoint(_ pt: CGPoint, button: CGMouseButton, clickCount: Int) throws {
-        let downType: CGEventType = (button == .right) ? .rightMouseDown : .leftMouseDown
-        let upType: CGEventType = (button == .right) ? .rightMouseUp : .leftMouseUp
-        guard let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: pt, mouseButton: button),
-              let up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: pt, mouseButton: button) else {
+    public func clickPoint(_ pt: CGPoint, button: CGMouseButton, clickCount: Int, flags: CGEventFlags = []) throws {
+        let evTypes = Self.mouseEventTypes(for: button)
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: evTypes.down, mouseCursorPosition: pt, mouseButton: button),
+              let up = CGEvent(mouseEventSource: nil, mouseType: evTypes.up, mouseCursorPosition: pt, mouseButton: button) else {
             throw DriverError(.actionFailed, "Failed to create mouse CGEvent.")
         }
+        down.flags = flags
+        up.flags = flags
         down.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
         up.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
         recordMouseDown(button)

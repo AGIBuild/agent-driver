@@ -184,7 +184,8 @@ final class MockPlatformDriver: PlatformDriver {
     func importSelfEnabledA11yPids(_ pids: [Int32]) {}
     func restoreSelfEnabledA11y(reason: String) {}
 
-    func humanIdleMs() -> Int { 5000 }
+    var mockHumanIdleMs = 5000
+    func humanIdleMs() -> Int { mockHumanIdleMs }
     func waitForHumanIdle(thresholdMs: Int, maxWaitMs: Int, ignore: Bool) throws {}
 
     func performInput(target: CanonicalTarget, op: String, params: [String: Any], guards: GuardContext) throws -> InputOutcome {

@@ -1,0 +1,56 @@
+{
+  "id": "S10",
+  "version": 1,
+  "title": "Human Hijack Yield, Idle Wait & Session Drift Recovery",
+  "status": "active",
+  "suite": "extended",
+  "tier": "P1",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 12,
+  "stdout_budget_chars": 24000,
+  "watch_paths": [
+    "Sources/AgentDriverCore/Daemon/RpcRouter.swift",
+    "Sources/AgentDriverDarwin/Session/DarwinSessionGuard.swift",
+    "Sources/AgentDriverDarwin/Window/DarwinAppWindowService.swift",
+    "Sources/AgentDriverDarwin/Accessibility/DarwinAXHelpers.swift"
+  ],
+  "zero_pollution_rules": [
+    "Only send prompts inside a newly created isolated test chat; never send any message into pre-existing user chats (including the hijacked chat). Restore clipboard and window state on teardown."
+  ],
+  "goal_prompt": "在运行中的桌面 AI 会话应用（如 ChatGPT/Codex 或 Cursor）中创建一个隔离测试会话并完成第 1 轮只读确认，记录该会话的标题锚点。随后模拟人类中途切走到另一个既有会话并产生短暂指针活动：控制器必须使用原生人类空闲等待机制等待用户停止操作；空闲恢复后先抓取快照校验当前会话标题，确认发生会话漂移后拒绝向错误会话发送消息，主动切回原测试会话并二次确认标题一致，最后续发第 2 轮追问并验证回复到达，结束后恢复窗口与剪贴板状态。",
+  "checks": [
+    {
+      "id": "S10.human-idle-wait",
+      "desc": "wait --until human_idle 阻塞等待直到人类空闲达标",
+      "match": { "cmd": "wait.human_idle" },
+      "mode": "any",
+      "expect": { "_exit": 0, "matched": true, "until": "human_idle", "human_idle_ms": { "$gte": 1000 } },
+      "capabilities": ["CAP-HUMAN-IDLE-RECOVERY"]
+    },
+    {
+      "id": "S10.drift-snapshot",
+      "desc": "漂移核验快照成功且满足 <= 8200 字符预算",
+      "match": { "cmd": "snapshot" },
+      "mode": "any",
+      "expect": { "_exit": 0, "_stdout_chars": { "$lte": 8200 } },
+      "capabilities": ["CAP-SNAP-BUDGET", "CAP-HUMAN-IDLE-RECOVERY"]
+    },
+    {
+      "id": "S10.switch-back-press",
+      "desc": "通过语义动作切回原测试会话成功",
+      "match": { "cmd": "act.press" },
+      "mode": "any",
+      "expect": { "_exit": 0, "action_ok": true },
+      "capabilities": ["CAP-HUMAN-IDLE-RECOVERY"]
+    },
+    {
+      "id": "S10.zero-wrong-chat-send",
+      "desc": "漂移期间未向被切走的既有会话发送任何消息，切回并二次校验标题一致后才发送续问并收回预期回复",
+      "manual": true,
+      "capabilities": ["CAP-HUMAN-IDLE-RECOVERY"]
+    }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-31", "note": "Added extended scenario for human hijack backoff, native human_idle wait, and fail-closed session drift recovery" }
+  ]
+}

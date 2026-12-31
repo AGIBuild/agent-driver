@@ -44,6 +44,9 @@ public final class DarwinDriver: PlatformDriver {
     // MARK: - SessionGuardPort
 
     public func permissionStatus() -> PermissionStatus { sessionGuard.permissionStatus() }
+    public func requestPermissionPrompts(withVision: Bool) -> PermissionStatus {
+        sessionGuard.requestPermissionPrompts(withVision: withVision)
+    }
     public func isScreenLocked() -> Bool { sessionGuard.isScreenLocked() }
     public func detectCallerHost(peerPid: Int32, envHints: [String: String]) -> String? {
         sessionGuard.detectCallerHost(peerPid: peerPid, envHints: envHints)
@@ -72,7 +75,16 @@ public final class DarwinDriver: PlatformDriver {
         try input.enforceHumanIdleGuard(thresholdMs: thresholdMs, maxWaitMs: maxWaitMs, ignore: ignore)
     }
     public func performInput(target: CanonicalTarget, op: String, params: [String: Any], guards: GuardContext) throws -> InputOutcome {
-        try input.performInput(target: target, op: op, params: params, guards: guards)
+        try input.performInput(target: target, op: op, params: params, guards: guards, cancelFlag: { false })
+    }
+    public func performInput(
+        target: CanonicalTarget,
+        op: String,
+        params: [String: Any],
+        guards: GuardContext,
+        cancelFlag: @escaping () -> Bool
+    ) throws -> InputOutcome {
+        try input.performInput(target: target, op: op, params: params, guards: guards, cancelFlag: cancelFlag)
     }
     public func releaseAllHeld() { input.releaseAllHeld() }
 
@@ -160,20 +172,27 @@ public final class DarwinDriver: PlatformDriver {
             maxDepth: maxDepth,
             includeBounds: includeBounds
         )
-        // Generic lazy Electron/Chromium/CEF fallback: if initial full-window capture looks AX-blind,
-        // try enabling AXManualAccessibility/AXEnhancedUserInterface once and re-capture.
-        if scope == "window", scopeHandle == nil, capture.visitedNodes <= 7,
-           ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y),
-           let refreshedWin = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
-            capture = ax.captureSemanticTree(
-                rootEl: refreshedWin,
-                target: effectiveTarget,
-                windowState: winInfo.state,
-                offset: offset,
-                visitBudget: visitBudget,
-                maxDepth: maxDepth,
-                includeBounds: includeBounds
-            )
+        // Generic lazy Electron/Chromium/CEF/Aperitif fallback: if initial full-window capture looks AX-blind,
+        // enable AXManualAccessibility/AXEnhancedUserInterface and adaptively wait up to 600ms for tree rebuild.
+        if scope == "window", scopeHandle == nil, DarwinAXHelpers.isLikelyAxBlind(capture) {
+            let flipped = ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y)
+            let isChromium = DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: resolved.appPath, bundleId: resolved.bundleId)
+            if flipped || isChromium {
+                let warmupDeadline = Date().addingTimeInterval(0.6)
+                while Date() < warmupDeadline && DarwinAXHelpers.isLikelyAxBlind(capture) {
+                    Thread.sleep(forTimeInterval: 0.1)
+                    guard let refreshedWin = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else { break }
+                    capture = ax.captureSemanticTree(
+                        rootEl: refreshedWin,
+                        target: effectiveTarget,
+                        windowState: winInfo.state,
+                        offset: offset,
+                        visitBudget: visitBudget,
+                        maxDepth: maxDepth,
+                        includeBounds: includeBounds
+                    )
+                }
+            }
         }
         return capture
     }
@@ -380,7 +399,7 @@ public final class DarwinDriver: PlatformDriver {
                 guard let needle = textNeedle?.lowercased(), !needle.isEmpty,
                       let raw = try? captureRawTree(
                         target: TargetQuery(pid: target.pid, windowId: target.windowId),
-                        scope: "window", scopeHandle: nil, offset: 0, visitBudget: 3000, maxDepth: 24, includeBounds: false, keepA11y: false
+                        scope: "window", scopeHandle: nil, offset: 0, visitBudget: 12000, maxDepth: 64, includeBounds: false, keepA11y: false
                       ) else { return false }
                 return treeContainsText(raw.root, needle: needle)
             },

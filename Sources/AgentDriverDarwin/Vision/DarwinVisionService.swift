@@ -162,7 +162,7 @@ public final class DarwinVisionService {
         return img
     }
 
-    private func writeImage(_ image: CGImage, to url: URL, format: String) throws -> Int {
+    public func writeImage(_ image: CGImage, to url: URL, format: String) throws -> Int {
         let data = NSMutableData()
         let uti: CFString = (format == "jpeg") ? (UTType.jpeg.identifier as CFString) : (UTType.png.identifier as CFString)
         guard let dest = CGImageDestinationCreateWithData(data, uti, 1, nil) else {
@@ -234,7 +234,7 @@ public final class DarwinVisionService {
 
     // MARK: - Apple Vision Local OCR
 
-    private func recognizeTextBlocks(
+    public func recognizeTextBlocks(
         cgImage: CGImage,
         windowBounds: RectDTO,
         languages: [String],

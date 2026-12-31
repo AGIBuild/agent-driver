@@ -16,6 +16,22 @@ public final class DarwinSessionGuard {
         )
     }
 
+    /// Triggers native macOS TCC registration APIs from inside `AgentDriver.app` so macOS
+    /// auto-lists the bundle in Privacy & Security panes instead of forcing users to browse hidden `~/Library`.
+    public func requestPermissionPrompts(withVision: Bool) -> PermissionStatus {
+        if !AXIsProcessTrusted() {
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        }
+        if !CGPreflightPostEventAccess() {
+            _ = CGRequestPostEventAccess()
+        }
+        if withVision && !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+        }
+        return permissionStatus()
+    }
+
     public func isScreenLocked() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
             return false

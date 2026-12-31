@@ -1,0 +1,65 @@
+{
+  "id": "S11",
+  "version": 1,
+  "title": "Continuous Multi-Point Draw Path & Normalized Multi-Display Coordinates",
+  "status": "active",
+  "suite": "extended",
+  "tier": "P1",
+  "requires": { "platform": "darwin", "vision_ready": null },
+  "step_budget": 8,
+  "stdout_budget_chars": 14000,
+  "watch_paths": [
+    "Sources/AgentDriverDarwin/Input/DarwinInput.swift",
+    "Sources/AgentDriverCore/CLI/CommandSpec.swift",
+    "Sources/AgentDriverCore/CLI/CliClient.swift",
+    "Sources/AgentDriverCore/Daemon/RpcRouter.swift"
+  ],
+  "zero_pollution_rules": [
+    "Only draw inside an isolated temporary HTML5 canvas window whose file starts with /tmp/agent-driver-eval-; close that temporary window and remove the temporary file on teardown."
+  ],
+  "goal_prompt": "打开一个临时本地 HTML5 Canvas 窗口（路径以 /tmp/agent-driver-eval- 开头，页面标题实时记录 pointerdown/pointermove/pointerup 次数与笔画外接框）：(a) 先传入超出 [0, 1] 范围的归一化路径坐标，确认连续绘制接口在注入任何输入前即返回配置错误；(b) 再使用归一化窗口坐标与平滑插值一次性连续绘制闭合五角星轨迹；(c) 查询窗口列表确认画布完整接收到单次落笔、连续移动与抬笔事件；若本机具备视觉能力，额外对画布抓图验证笔画落地；最后关闭临时窗口并删除临时文件。",
+  "checks": [
+    {
+      "id": "S11.invalid-norm-rejected",
+      "desc": "越界归一化路径坐标前置返回 -32001",
+      "match": { "cmd": "input.draw_path" },
+      "mode": "any",
+      "expect": { "code": -32001, "_exit": 1 },
+      "capabilities": ["CAP-CLI-STRICT", "CAP-DRAW-PATH-COORDS"]
+    },
+    {
+      "id": "S11.draw-path-ok",
+      "desc": "归一化坐标 draw_path 平滑连续绘制返回成功",
+      "match": { "cmd": "input.draw_path", "argv_has": ["--coord-space", "normalized"] },
+      "mode": "any",
+      "expect": { "_exit": 0, "ok": true, "method_used": "cg_draw_path" },
+      "capabilities": ["CAP-DRAW-PATH-COORDS"]
+    },
+    {
+      "id": "S11.canvas-telemetry",
+      "desc": "画布标题回报连续落笔遥测（down=1）",
+      "match": { "cmd": "windows" },
+      "mode": "any",
+      "expect": { "_exit": 0, "_stdout_text": { "$contains": "down=1," } },
+      "capabilities": ["CAP-DRAW-PATH-COORDS"]
+    },
+    {
+      "id": "S11.vision-verify",
+      "desc": "开启本地视觉时可抓取画布截图验证笔画落地",
+      "when": { "vision_ready": true },
+      "match": { "cmd": "vision.capture" },
+      "mode": "any",
+      "expect": { "_exit": 0, "ok": true, "bytes": { "$gte": 1000 } },
+      "capabilities": ["CAP-DRAW-PATH-COORDS"]
+    },
+    {
+      "id": "S11.bbox-accuracy",
+      "desc": "多屏（含负坐标）下绘制外接框与归一化比例计算值误差 <= 2 px，且无残留按键或鼠标按下",
+      "manual": true,
+      "capabilities": ["CAP-DRAW-PATH-COORDS"]
+    }
+  ],
+  "changelog": [
+    { "version": 1, "date": "2026-12-31", "note": "Added extended scenario covering continuous draw_path strokes, normalized multi-display coords, and optional vision capture verification" }
+  ]
+}
