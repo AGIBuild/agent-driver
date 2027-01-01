@@ -1,6 +1,6 @@
 {
   "id": "S5",
-  "version": 1,
+  "version": 2,
   "title": "kqueue File Wait & Idempotency Deduplication",
   "status": "active",
   "suite": "smoke",
@@ -22,10 +22,10 @@
   "checks": [
     { "id": "S5.file-wake", "desc": "File change wakes wait in < 2000 ms", "match": { "cmd": "wait.file_change" }, "expect": { "matched": true, "elapsed_ms": { "$lt": 2000 } } },
     { "id": "S5.replayed", "desc": "Duplicate idempotency_key returns replayed: true", "match": { "cmd": "input.*" }, "mode": "any", "expect": { "replayed": true } },
-    { "id": "S5.single-write", "desc": "Document contains only one copy of the typed payload", "manual": true }
+    { "id": "S5.single-write", "desc": "Document contains only one copy of the typed payload", "grader": "s5_single_write" }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },
-    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" }
+    { "version": 2, "date": "2027-01-01", "note": "Upgraded S5.single-write to deterministic machine grader" }
   ]
 }

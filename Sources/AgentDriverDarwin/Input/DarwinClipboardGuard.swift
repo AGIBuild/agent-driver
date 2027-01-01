@@ -33,6 +33,7 @@ public final class DarwinClipboardGuard {
                 )
             }
             var pairs: [(NSPasteboard.PasteboardType, Data)] = []
+            var sawPromisedType = false
             for ptype in item.types {
                 if Date() > deadline {
                     throw DriverError(
@@ -44,6 +45,7 @@ public final class DarwinClipboardGuard {
                 }
                 let rawName = ptype.rawValue
                 if rawName.contains("promise") || rawName.contains("Promise") || rawName.contains("NSFilesPromisePboardType") {
+                    sawPromisedType = true
                     continue
                 }
                 if let data = item.data(forType: ptype) {
@@ -58,6 +60,14 @@ public final class DarwinClipboardGuard {
                     }
                     pairs.append((ptype, data))
                 }
+            }
+            if sawPromisedType && pairs.isEmpty {
+                throw DriverError(
+                    .actionFailed,
+                    "Clipboard holds promised-only data that cannot be safely snapshotted without loss; refused to overwrite user clipboard.",
+                    hint: "Use --op type instead of paste so user clipboard remains untouched.",
+                    data: ["reason": "clipboard_promised_data"]
+                )
             }
             if !pairs.isEmpty { saved.append(pairs) }
         }

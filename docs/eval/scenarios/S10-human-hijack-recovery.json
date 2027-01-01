@@ -1,6 +1,6 @@
 {
   "id": "S10",
-  "version": 2,
+  "version": 3,
   "title": "Human Hijack Yield, Idle Wait & Session Drift Recovery",
   "status": "active",
   "suite": "extended",
@@ -37,8 +37,8 @@
     },
     {
       "id": "S10.switch-back-press",
-      "desc": "Semantic action switches back to the original test chat",
-      "match": { "cmd": "act.press" },
+      "desc": "Semantic action switches back to the original test chat (via act.press or batch)",
+      "match": { "cmd": ["act.press", "batch"] },
       "mode": "any",
       "expect": { "_exit": 0, "action_ok": true },
       "capabilities": ["CAP-HUMAN-IDLE-RECOVERY"]
@@ -52,6 +52,7 @@
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-31", "note": "Added extended scenario for human hijack backoff, native human_idle wait, and fail-closed session drift recovery" },
-    { "version": 2, "date": "2026-12-31", "note": "Calibrated step_budget (18) and stdout_budget_chars (48000) to match empirical 2-turn Electron AI chat + hijack drift recovery baseline" }
+    { "version": 2, "date": "2026-12-31", "note": "Calibrated step_budget (18) and stdout_budget_chars (48000) to match empirical 2-turn Electron AI chat + hijack drift recovery baseline" },
+    { "version": 3, "date": "2027-01-01", "note": "Allow S10.switch-back-press to match either standalone act.press or ui.batch step_results" }
   ]
 }

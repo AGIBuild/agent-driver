@@ -22,6 +22,11 @@ public final class DaemonTransport {
         return try sendOneRpc(fd: fd, method: method, params: params, timeoutMs: timeoutMs)
     }
 
+    /// Sends one RPC over an already-connected persistent socket (used by `agent-driver pipe` streaming mode).
+    public func callOnSocket(fd: Int32, method: String, params: [String: Any], timeoutMs: Int = 10000) throws -> [String: Any] {
+        try sendOneRpc(fd: fd, method: method, params: params, timeoutMs: timeoutMs)
+    }
+
     public func pingRunning(timeoutMs: Int = 2000) -> [String: Any]? {
         guard let fd = UnixSocketHelper.connect(path: BuildInfo.socketPath, timeoutMs: 250) else {
             return nil
@@ -45,6 +50,10 @@ public final class DaemonTransport {
 
     public func connectOrStart(forceRestart: Bool) throws -> Int32 {
         if !forceRestart, let fd = UnixSocketHelper.connect(path: BuildInfo.socketPath, timeoutMs: 250) {
+            // Fast path (~0.1ms, zero extra RPC/TCC syscalls): verify connected peer PID + build SHA via v1/state.json.
+            if matchesLivePersistedDaemon(fd: fd) {
+                return fd
+            }
             if let ping = try? sendOneRpc(fd: fd, method: "system.ping", params: [:], timeoutMs: 1500),
                let res = ping["result"] as? [String: Any],
                !shouldReplaceDaemon(pingResult: res) {
@@ -92,6 +101,22 @@ public final class DaemonTransport {
             "AgentDriver.app daemon did not start within 4s.",
             hint: "Check \(BuildInfo.logPath) or run 'agent-driver doctor'."
         )
+    }
+
+    /// Verifies that the connected Unix socket belongs to the live daemon recorded in `v1/state.json`
+    /// with matching protocol version, driver version, and build SHA, avoiding a redundant `system.ping` RPC per CLI call.
+    private func matchesLivePersistedDaemon(fd: Int32) -> Bool {
+        guard let state = DaemonPersistedState.load(path: BuildInfo.statePath),
+              state.daemonPid > 1,
+              state.protocolVersion == BuildInfo.protocolVersion,
+              state.driverVersion == BuildInfo.driverVersion,
+              state.buildSha256 == BuildInfo.buildSha256,
+              let creds = UnixSocketHelper.peerCredentials(fd: fd),
+              creds.uid == getuid(),
+              creds.pid == state.daemonPid else {
+            return false
+        }
+        return true
     }
 
     private func shouldReplaceDaemon(pingResult: [String: Any]) -> Bool {

@@ -105,17 +105,37 @@ agent-driver adapter exec ide.probe --app ChatGPT        # Probe AX exposure & r
 agent-driver adapter exec web.probe --app "Google Chrome" # Probe browser URL, tabs, AXWebArea & attached sheets
 agent-driver snapshot --app ChatGPT                      # Compact @eN semantic tree (<= 8,200 chars)
 agent-driver snapshot --app "Google Chrome" --scope web  # Active AXWebArea only (omits browser chrome & ghost tabs)
-agent-driver snapshot --app ChatGPT --query "Send"       # Keyword-filtered lookup
+agent-driver snapshot --app ChatGPT --query "Send" --role btn # Unpaginated keyword + role lookup
 agent-driver snapshot --app ChatGPT --diff               # Incremental diff (includes live status/alert text)
 ```
 
-### Semantic Actions & Native Menus
+### Semantic Actions, Fail-Fast Batching & Native Menus
 
 ```bash
-agent-driver menu --app TextEdit --path File New              # Invoke menu bar (works even with 0 windows)
+agent-driver menu --app TextEdit --path File New              # Invoke menu bar (works with 0 windows; auto-rebinds target + windows_opened)
 agent-driver act --app ChatGPT --rev 2 --ref @e80             # Defaults to --op press
+agent-driver act --app @frontmost --match '{"role":"btn","label":"Send"}' # Zero-snapshot strict-unique semantic action
 agent-driver act --app TextEdit --rev 1 --ref @e5 --value "Hi" # Defaults to --op set_value when --value is passed
 agent-driver act --app TextEdit --rev 1 --ref @e5 --op read   # Explicit override: read full untruncated text
+agent-driver batch --app TextEdit --steps-json '[
+  {"cmd":"menu","path":["File","New"]},
+  {"cmd":"input","op":"type","text":"Hello world"},
+  {"cmd":"window","op":"close"},
+  {"cmd":"act","match":{"role":"btn","label":"Delete","in_sheet":true},"op":"press"}
+]'                                                            # Fail-fast 1..20 step batch with strict unique late-binding match
+```
+
+### Code-as-Action: Streaming `pipe` & Persistent Python UDS SDK (Zero Dependencies)
+
+For complex multi-step, conditional, or cross-app workflows (eliminating inter-step process-spawn and LLM latency while retaining every daemon safety guard), either stream NDJSON commands over one persistent socket via `agent-driver pipe` (any language) or use [`sdk/python/agent_driver.py`](./sdk/python/agent_driver.py) directly over `driver.sock` (`~0.15 ms/RPC`):
+
+```python
+from sdk.python.agent_driver import AgentDriver
+
+with AgentDriver(max_calls=100) as drv:
+    snap = drv.snapshot({"app": "Google Chrome"}, scope="web")
+    drv.act({"app": "Google Chrome"}, rev=snap["rev"], ref="@e4", op="press")
+    drv.wait("text", target={"app": "Google Chrome"}, text="READY", timeout_ms=16000, return_diff=True)
 ```
 
 ### Input & Continuous Path Drawing
@@ -132,17 +152,18 @@ agent-driver input --app "Google Chrome" --coord-space normalized \
 ### Event-Driven Waits
 
 ```bash
-agent-driver wait --app ChatGPT --text "ChatGPT said:"        # Auto-infers --until text
-agent-driver wait --watch-file /tmp/output.json               # Auto-infers --until file_change (kqueue)
-agent-driver wait --until human_idle                          # Defaults to --idle-ms 3000, or pass --idle-ms 5000
-agent-driver wait --app ChatGPT --until idle                  # Wait for AX events to settle
+agent-driver wait --app ChatGPT --text "ChatGPT said:" --return-diff # Auto-infers --until text & returns fresh rev+diff
+agent-driver wait --app TextEdit --until window --return-diff        # Event-driven wait for a new window to open
+agent-driver wait --watch-file /tmp/output.json                      # Auto-infers --until file_change (kqueue)
+agent-driver wait --until human_idle                                 # Defaults to --idle-ms 3000, or pass --idle-ms 5000
+agent-driver wait --app ChatGPT --until idle --idle-ms 2000 --return-diff # Wait for AX events to quiet & return diff
 ```
 
 ### Local Vision (Requires Screen Recording)
 
 ```bash
 agent-driver vision capture --app ChatGPT                     # Saves PNG to v1/captures/ (0600, override via --out)
-agent-driver vision ocr --app ChatGPT                         # Defaults to en-US,zh-Hans; returns @oN + click_xy
+agent-driver vision ocr --app ChatGPT                         # Compact @oN tree with click=(x,y); pass --fast (~5x faster) or --include-blocks
 ```
 
 ### Emergency Stop & Daemon
@@ -172,6 +193,23 @@ agent-driver schema input       # Detailed definition for one command
 
 ---
 
+## Web Automation Division: `agent-driver` + Playwright CLI (Zero-MCP Enterprise Pattern)
+
+`agent-driver` deliberately does **not** embed a CDP transport (Chrome 136+ blocks `--remote-debugging-port` on default user profiles, Chrome 144+ `chrome://inspect/#remote-debugging` requires manual per-session consent dialogs and may be disabled by enterprise MDM policies, and Safari / commercial Electron apps do not expose CDP).
+
+For AI agents operating in **enterprise environments where MCP servers may be restricted or disabled**, combine two zero-MCP CLIs by workload boundary:
+
+| Workload | Primary Tool | Why |
+| --- | --- | --- |
+| **Heavy pure-Web E2E, scraping, isolated SPAs, network/DOM assertions** | **Playwright CLI** (`npx playwright` / `playwright-cli` / scripted `node` / `python` Playwright runs) | Direct Blink/WebKit/Gecko DOM control in milliseconds, `setInputFiles()` without OS dialogs, zero MCP server required |
+| **Daily-driver logged-in browsers (no debug port), Electron desktop apps (VS Code / Cursor / ChatGPT / Slack), native macOS apps, XPC `NSOpenPanel`/Keychain dialogs, cross-app flows** | **`agent-driver` CLI** (with `batch` + batched AX reads + `--scope web` + `--query`/`--role`) | Zero browser configuration, zero per-session consent dialogs, unified macOS Accessibility + Input + Vision contract |
+
+Typical handoff rule for an orchestrating agent:
+1. Default to **Playwright CLI** when launching a clean/isolated browser session for pure web testing or high-frequency DOM manipulation.
+2. Default to **`agent-driver`** whenever you must reuse the user's untouched logged-in browser, drive Electron/native desktop apps, cross app boundaries, or interact with OS sheets (`NSOpenPanel`, system permissions, Finder) — and group deterministic multi-step sequences with `agent-driver batch` to minimize LLM round-trips.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -195,4 +233,4 @@ python3 -m unittest discover -s tools/evaluator/tests
 python3 tools/evaluator/evaluator.py dashboard     # Local read-only dashboard (http://127.0.0.1:8765)
 ```
 
-Related docs: [Product & Architecture Design](./docs/design/agent-driver-product-design.md) · [AI-Native Eval Spec](./docs/design/agent-driver-ai-eval-spec.md) · [Evaluator Guide](./docs/eval/README.md) · [RPC Schema](./schemas/rpc-v1.json)
+Related docs: [Agent Skill](./skills/agent-driver/SKILL.md) · [Product & Architecture Design](./docs/design/agent-driver-product-design.md) · [AI-Native Eval Spec](./docs/design/agent-driver-ai-eval-spec.md) · [Evaluator Guide](./docs/eval/README.md) · [RPC Schema](./schemas/rpc-v1.json)

@@ -432,6 +432,7 @@ button.badge:hover {
 
 .r-pass { color: var(--pass); font-weight: 600; }
 .r-fail { color: var(--fail); font-weight: 700; }
+.r-incomplete { color: var(--warn); font-weight: 600; }
 .r-not_run, .r-skip { color: var(--muted); }
 .muted { color: var(--muted); }
 

@@ -6,7 +6,7 @@ const CONTRACT = "eval-view/3";
 const POLL_MS = 2000;
 const PAGE = 25;
 const SVG = "http://www.w3.org/2000/svg";
-const MARK = { pass: "✓", fail: "✕", not_run: "…", skip: "…" };
+const MARK = { pass: "✓", fail: "✕", incomplete: "◐", not_run: "…", skip: "…" };
 const VERDICT_GLYPH = { SHIP: "✓", HOLD: "⏸", ROLLBACK: "✕", PARTIAL: "◐", LEGACY: "◇" };
 const GATE_META = {
   regressed: { text: "Regressed", glyph: "↺" },

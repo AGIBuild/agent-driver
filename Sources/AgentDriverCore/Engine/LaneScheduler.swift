@@ -18,7 +18,13 @@ public final class LaneScheduler {
 
     private let focusClipboardSem = DispatchSemaphore(value: 1)
     private let winQueueLock = NSLock()
-    private var windowQueues: [String: DispatchQueue] = [:]
+    private var windowQueues: [String: WindowLane] = [:]
+
+    private struct WindowLane {
+        let queue: DispatchQueue
+        var users = 0
+        var retired = false
+    }
 
     public init() {}
 
@@ -37,20 +43,31 @@ public final class LaneScheduler {
     }
 
     public func withWindowQueue<T>(pid: Int32, windowId: Int, _ body: () throws -> T) throws -> T {
-        let q = queueForWindow(pid: pid, windowId: windowId)
+        let key = "\(pid):\(windowId)"
+        let q = acquireLane(key)
+        defer { releaseLane(key) }
         return try q.sync(execute: body)
     }
 
+    /// Retires the window's queue. It is only dropped once no caller is running on or waiting for it,
+    /// so later callers can never get a second queue that runs concurrently.
     public func removeWindow(pid: Int32, windowId: Int) {
         let key = "\(pid):\(windowId)"
         winQueueLock.lock()
-        windowQueues.removeValue(forKey: key)
-        winQueueLock.unlock()
+        defer { winQueueLock.unlock() }
+        guard var lane = windowQueues[key] else { return }
+        if lane.users == 0 {
+            windowQueues.removeValue(forKey: key)
+        } else {
+            lane.retired = true
+            windowQueues[key] = lane
+        }
     }
 
     public func pruneDeadProcesses(isAlive: (Int32) -> Bool) {
         winQueueLock.lock()
-        windowQueues = windowQueues.filter { key, _ in
+        windowQueues = windowQueues.filter { key, lane in
+            if lane.users > 0 { return true }
             guard let pidStr = key.split(separator: ":").first, let pid = Int32(pidStr) else { return false }
             return isAlive(pid)
         }
@@ -63,13 +80,24 @@ public final class LaneScheduler {
         return windowQueues.count
     }
 
-    private func queueForWindow(pid: Int32, windowId: Int) -> DispatchQueue {
-        let key = "\(pid):\(windowId)"
+    private func acquireLane(_ key: String) -> DispatchQueue {
         winQueueLock.lock()
         defer { winQueueLock.unlock() }
-        if let existing = windowQueues[key] { return existing }
-        let created = DispatchQueue(label: "com.agibuild.agent-driver.win.\(key)", qos: .userInitiated)
-        windowQueues[key] = created
-        return created
+        var lane = windowQueues[key] ?? WindowLane(queue: DispatchQueue(label: "com.agibuild.agent-driver.win.\(key)", qos: .userInitiated))
+        lane.users += 1
+        windowQueues[key] = lane
+        return lane.queue
+    }
+
+    private func releaseLane(_ key: String) {
+        winQueueLock.lock()
+        defer { winQueueLock.unlock() }
+        guard var lane = windowQueues[key] else { return }
+        lane.users -= 1
+        if lane.users == 0 && lane.retired {
+            windowQueues.removeValue(forKey: key)
+        } else {
+            windowQueues[key] = lane
+        }
     }
 }

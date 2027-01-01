@@ -56,7 +56,7 @@ def _cell(sc: Dict[str, Any]) -> Dict[str, Any]:
 
 def _run_view(summary: Dict[str, Any], kind: str, label: str, has_report: bool = False) -> Dict[str, Any]:
     scenarios = summary["scenarios"]
-    executed = [s for s in scenarios if s["result"] not in ("not_run", "skip")]
+    executed = [s for s in scenarios if s["result"] not in ("not_run", "skip") or s.get("steps", 0) > 0]
     judged = [s["judge"]["total"] for s in executed if s.get("judge")]
     return {
         "run_id": summary["run_id"],
@@ -166,16 +166,25 @@ def capability_board(catalog: Dict[str, Any], scenarios: Dict[str, Any],
     for cap in catalog["capabilities"]:
         cid = cap["id"]
         status, failures, builds = "clean", [], set()
+        latest_status: Optional[str] = None
+        latest_run: Optional[Dict[str, str]] = None
         for run in runs:
             observed = run["capabilities"].get(cid)
+            if observed is None:
+                continue
+            if run["kind"] == "native":
+                latest_status = observed
+                latest_run = {"run_id": run["run_id"], "label": run["label"]}
             if observed in ("fail", "friction"):
                 status = "regressed" if status in ("graduated", "regressed") else "mandatory"
                 # A failure counts as soon as it is observed, so abandoning a run cannot hide it.
                 failures.append({"run_id": run["run_id"], "label": run["label"], "live": run["kind"] == "live"})
                 builds = set()
             elif (observed == "pass" and failures and run["kind"] == "native"
-                  and run["verdict"] == "SHIP"):
-                # Re-running one binary proves nothing new, so graduation counts distinct builds.
+                  and run["verdict"] != "ROLLBACK"
+                  and (run.get("code_gate") or {}).get("passed") is True):
+                # Re-running one binary proves nothing new, so graduation counts distinct verified builds
+                # without letting unrelated scenario step-budget HOLDs deadlock a passing capability.
                 builds.add(run["build"])
                 if len(builds) >= GRADUATION_STREAK:
                     status = "graduated"
@@ -186,6 +195,8 @@ def capability_board(catalog: Dict[str, Any], scenarios: Dict[str, Any],
             "title": cap.get("title", cid),
             "failure_pattern": cap.get("failure_pattern", ""),
             "status": status,
+            "latest_status": latest_status,
+            "latest_run": latest_run,
             "failures": failures,
             "streak": len(builds),
             "needed": GRADUATION_STREAK,

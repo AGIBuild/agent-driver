@@ -47,6 +47,27 @@ public final class DarwinAppWindowService {
         return result
     }
 
+    /// Fast live GUI application scan using WindowServer's `CGWindowList` (~10-25 active PIDs, ~0.5ms)
+    /// instead of enumerating all ~600 kernel PIDs via `proc_listallpids`. Always 100% live (zero TTL cache).
+    private func fastWindowedRunningApplications() -> [NSRunningApplication] {
+        let opts: CGWindowListOption = [.excludeDesktopElements]
+        guard let cgList = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        var seenPids = Set<Int32>()
+        var result: [NSRunningApplication] = []
+        for w in cgList {
+            let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+            if layer != 0 { continue }
+            let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            guard pid > 0, seenPids.insert(pid).inserted else { continue }
+            if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
+                result.append(app)
+            }
+        }
+        return result
+    }
+
     public func listApps(runningOnly: Bool) throws -> [AppInfo] {
         let apps = liveRunningApplications()
         let cgList = ax.cgWindowList()
@@ -85,21 +106,76 @@ public final class DarwinAppWindowService {
             return makeTarget(app)
         }
 
-        let running = liveRunningApplications()
+        if query.bundleId == nil && (query.app ?? "").isEmpty {
+            if let wid = query.windowId, wid > 0 {
+                if let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(wid)) as? [[String: Any]],
+                   let entry = list.first,
+                   let ownerPid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                   ownerPid > 0,
+                   let app = NSRunningApplication(processIdentifier: ownerPid),
+                   !app.isTerminated {
+                    return makeTarget(app)
+                }
+                throw DriverError(
+                    .targetNotFound,
+                    "No running application window found with window_id \(wid).",
+                    hint: "Run 'agent-driver windows' to obtain a live --window-id."
+                )
+            }
+            throw DriverError(.config, "Target must specify --app, --bundle-id, --pid, or --window-id.")
+        }
 
+        // Dynamic frontmost target: `--app @frontmost` (still subject to self-control protection).
+        if let rawApp = query.app?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           rawApp == "@frontmost" || rawApp == "@front" {
+            if let fpid = ax.frontmostPid(),
+               let app = NSRunningApplication(processIdentifier: fpid),
+               !app.isTerminated {
+                return makeTarget(app)
+            }
+            throw DriverError(.targetNotFound, "Could not determine current frontmost GUI application.")
+        }
+
+        // Tier 1 (~1.9ms, 100% live): match against WindowServer GUI PIDs (catches newly launched S12 browsers & multi-instance apps).
+        if let fastHit = try resolveAppFromCandidates(fastWindowedRunningApplications(), query: query) {
+            return fastHit
+        }
+        // Tier 2 (~0.05ms): match live PIDs known to NSWorkspace (catches 0-CG-window background apps like TextEdit without 700-PID scan).
+        let liveWorkspaceApps = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && (kill($0.processIdentifier, 0) == 0 || errno == EPERM)
+        }
+        if let wsHit = try resolveAppFromCandidates(liveWorkspaceApps, query: query) {
+            return wsHit
+        }
+        // Tier 3 (fallback): full kernel `proc_listallpids` scan for newly launched 0-window apps.
+        if let fullHit = try resolveAppFromCandidates(liveRunningApplications(), query: query) {
+            return fullHit
+        }
+
+        if let bid = query.bundleId, !bid.isEmpty {
+            throw DriverError(.targetNotFound, "No running application found with bundle_id '\(bid)'.")
+        }
+        let rawApp = query.app ?? ""
+        throw DriverError(
+            .targetNotFound,
+            "No running GUI application matched '\(rawApp)'.",
+            hint: "Run 'agent-driver apps' to inspect running app names and bundle_ids, or launch it with 'agent-driver app --app \"\(rawApp)\" --op launch'."
+        )
+    }
+
+    private func resolveAppFromCandidates(_ running: [NSRunningApplication], query: TargetQuery) throws -> CanonicalTarget? {
         if let bid = query.bundleId, !bid.isEmpty {
             let matches = running.filter { ($0.bundleIdentifier ?? "").caseInsensitiveCompare(bid) == .orderedSame }
             if matches.count == 1, let app = matches.first { return makeTarget(app) }
             if matches.count > 1 { throw ambiguousAppError(query: bid, matches: matches) }
-            throw DriverError(.targetNotFound, "No running application found with bundle_id '\(bid)'.")
+            return nil
         }
 
-        guard let rawApp = query.app, !rawApp.isEmpty else {
-            throw DriverError(.config, "Target must specify --app, --bundle-id, or --pid.")
-        }
+        guard let rawApp = query.app, !rawApp.isEmpty else { return nil }
 
         let byBid = running.filter { ($0.bundleIdentifier ?? "").caseInsensitiveCompare(rawApp) == .orderedSame }
         if byBid.count == 1, let app = byBid.first { return makeTarget(app) }
+        if byBid.count > 1 { throw ambiguousAppError(query: rawApp, matches: byBid) }
 
         let guiApps = running.filter { $0.activationPolicy == .regular }
         let exact = guiApps.filter { ($0.localizedName ?? "").caseInsensitiveCompare(rawApp) == .orderedSame }
@@ -113,12 +189,7 @@ public final class DarwinAppWindowService {
         }
         if partial.count == 1, let app = partial.first { return makeTarget(app) }
         if partial.count > 1 { throw ambiguousAppError(query: rawApp, matches: partial) }
-
-        throw DriverError(
-            .targetNotFound,
-            "No running GUI application matched '\(rawApp)'.",
-            hint: "Run 'agent-driver apps' to inspect running app names and bundle_ids, or launch it with 'agent-driver app --app \"\(rawApp)\" --op launch'."
-        )
+        return nil
     }
 
     public func appOp(target: TargetQuery, op: String, force: Bool) throws -> [String: Any] {
@@ -156,16 +227,23 @@ public final class DarwinAppWindowService {
     }
 
     public func listWindows(target: TargetQuery?) throws -> [WindowInfo] {
-        try listWindows(target: target, enrichAxTitles: true)
+        try listWindowsInternal(target: target, enrichAxTitles: true).windows
     }
 
     public func listWindows(target: TargetQuery?, enrichAxTitles: Bool) throws -> [WindowInfo] {
+        try listWindowsInternal(target: target, enrichAxTitles: enrichAxTitles).windows
+    }
+
+    private func listWindowsInternal(
+        target: TargetQuery?,
+        enrichAxTitles: Bool
+    ) throws -> (windows: [WindowInfo], scopedAxWins: [AXUIElement], scopedAxIds: Set<Int>) {
         let filterPid: Int32? = try target.map { try resolveApp($0).pid }
         let cgList = ax.cgWindowList()
         let frontPid = ax.frontmostPid()
 
         // Enrich window titles via AX so windows expose real titles even without Screen Recording TCC.
-        // Scoped queries use 0.4s timeout; workspace-wide queries probe unique PIDs concurrently with 0.15s cap.
+        // Scoped queries fetch `AXWindows` once and reuse it for ghost-filtering, offscreen windows, and default selection.
         final class AxTitleBag: @unchecked Sendable {
             private let lock = NSLock()
             var titlesByWindowId: [Int: String] = [:]
@@ -187,13 +265,17 @@ public final class DarwinAppWindowService {
             }
         }
         let titleBag = AxTitleBag()
+        var scopedAxWins: [AXUIElement] = []
+        var scopedAxIdByIdx: [Int: Int] = [:]
         if enrichAxTitles && AXIsProcessTrusted() {
             if let fp = filterPid {
                 if let axWins = axWindowsForAppIfReadable(pid: fp, timeoutSec: 0.4) {
+                    scopedAxWins = axWins
                     titleBag.markReadable(pid: fp)
-                    for axWin in axWins {
+                    for (idx, axWin) in axWins.enumerated() {
                         AXUIElementSetMessagingTimeout(axWin, 0.25)
                         if let wid = ax.axWindowId(of: axWin) {
+                            scopedAxIdByIdx[idx] = wid
                             titleBag.record(pid: fp, wid: wid, title: ax.stringAttr(axWin, kAXTitleAttribute))
                         }
                     }
@@ -286,52 +368,60 @@ public final class DarwinAppWindowService {
             zOrder += 1
         }
 
-        // For app-scoped queries, also surface minimized/offscreen AX windows (preferring main/minimized
-        // standard windows over auxiliary hidden overlays) so callers can discover and address them by ID.
+        // For app-scoped queries, reuse `scopedAxWins` to surface minimized/offscreen AX windows
+        // without issuing a second `kAXWindowsAttribute` IPC.
         if let fp = filterPid, AXIsProcessTrusted() {
             let existingIds = Set(out.map { $0.windowId })
-            let appObj = NSRunningApplication(processIdentifier: fp)
-            let appName = appObj?.localizedName ?? ""
-            let bundleId = appObj?.bundleIdentifier ?? ""
-            let appEl = AXUIElementCreateApplication(fp)
-            AXUIElementSetMessagingTimeout(appEl, 0.4)
-            let mainWid = ax.elementAttr(appEl, kAXMainWindowAttribute).flatMap { ax.axWindowId(of: $0) }
-            var offscreen: [(priority: Int, info: WindowInfo)] = []
-            for axWin in axWindowsForApp(pid: fp, timeoutSec: 0.4) {
-                AXUIElementSetMessagingTimeout(axWin, 0.25)
-                guard let wid = ax.axWindowId(of: axWin), wid > 0, !existingIds.contains(wid) else { continue }
-                let bounds = ax.frame(of: axWin) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
-                if bounds.w < 10 || bounds.h < 10 { continue }
-                let minimized = ax.boolAttr(axWin, kAXMinimizedAttribute) ?? false
-                let title = ax.stringAttr(axWin, kAXTitleAttribute) ?? ""
-                let subrole = ax.stringAttr(axWin, kAXSubroleAttribute) ?? ""
-                var prio = 0
-                if wid == mainWid { prio += 100 }
-                if minimized { prio += 50 }
-                if subrole == "AXStandardWindow" { prio += 20 }
-                if !title.isEmpty { prio += 5 }
-                let info = WindowInfo(
-                    windowId: wid,
-                    bundleId: bundleId,
-                    appName: appName,
-                    pid: fp,
-                    title: title,
-                    state: minimized ? "minimized" : "hidden",
-                    minimized: minimized,
-                    hidden: !minimized,
-                    maximized: false,
-                    occlusionRatio: 0.0,
-                    occludedBy: [],
-                    bounds: bounds,
-                    displayId: ax.displayId(for: bounds)
-                )
-                offscreen.append((prio, info))
+            let candidateAxWins = scopedAxWins.isEmpty ? axWindowsForApp(pid: fp, timeoutSec: 0.4) : scopedAxWins
+            let hasOffscreen = candidateAxWins.enumerated().contains { idx, axWin in
+                let wid = scopedAxIdByIdx[idx] ?? ax.axWindowId(of: axWin) ?? 0
+                return wid > 0 && !existingIds.contains(wid)
             }
-            offscreen.sort { $0.priority > $1.priority }
-            out.append(contentsOf: offscreen.map { $0.info })
+            if hasOffscreen {
+                let appObj = NSRunningApplication(processIdentifier: fp)
+                let appName = appObj?.localizedName ?? ""
+                let bundleId = appObj?.bundleIdentifier ?? ""
+                let appEl = AXUIElementCreateApplication(fp)
+                AXUIElementSetMessagingTimeout(appEl, 0.4)
+                let mainWid = ax.elementAttr(appEl, kAXMainWindowAttribute).flatMap { ax.axWindowId(of: $0) }
+                var offscreen: [(priority: Int, info: WindowInfo)] = []
+                for (idx, axWin) in candidateAxWins.enumerated() {
+                    AXUIElementSetMessagingTimeout(axWin, 0.25)
+                    guard let wid = scopedAxIdByIdx[idx] ?? ax.axWindowId(of: axWin), wid > 0, !existingIds.contains(wid) else { continue }
+                    let bounds = ax.frame(of: axWin) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
+                    if bounds.w < 10 || bounds.h < 10 { continue }
+                    let minimized = ax.boolAttr(axWin, kAXMinimizedAttribute) ?? false
+                    let title = titleBag.titlesByWindowId[wid] ?? ax.stringAttr(axWin, kAXTitleAttribute) ?? ""
+                    let subrole = ax.stringAttr(axWin, kAXSubroleAttribute) ?? ""
+                    var prio = 0
+                    if wid == mainWid { prio += 100 }
+                    if minimized { prio += 50 }
+                    if subrole == "AXStandardWindow" { prio += 20 }
+                    if !title.isEmpty { prio += 5 }
+                    let info = WindowInfo(
+                        windowId: wid,
+                        bundleId: bundleId,
+                        appName: appName,
+                        pid: fp,
+                        title: title,
+                        state: minimized ? "minimized" : "hidden",
+                        minimized: minimized,
+                        hidden: !minimized,
+                        maximized: false,
+                        occlusionRatio: 0.0,
+                        occludedBy: [],
+                        bounds: bounds,
+                        displayId: ax.displayId(for: bounds)
+                    )
+                    offscreen.append((prio, info))
+                }
+                offscreen.sort { $0.priority > $1.priority }
+                out.append(contentsOf: offscreen.map { $0.info })
+            }
         }
 
-        return out
+        let scopedIds = filterPid.flatMap { titleBag.knownIdsByPid[$0] } ?? []
+        return (out, scopedAxWins, scopedIds)
     }
 
     /// Chooses the default target window when no explicit `--window-id` or `--window` title is specified,
@@ -345,8 +435,95 @@ public final class DarwinAppWindowService {
     }
 
     public func resolveWindow(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo) {
+        try resolveWindowInternal(query, includeVisualMeta: true)
+    }
+
+    public func resolveWindowFast(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo) {
+        try resolveWindowInternal(query, includeVisualMeta: false)
+    }
+
+    private func resolveWindowInternal(_ query: TargetQuery, includeVisualMeta: Bool) throws -> (CanonicalTarget, WindowInfo) {
         let appTarget = try resolveApp(query)
-        let wins = try listWindows(target: TargetQuery(pid: appTarget.pid))
+
+        // Fast path when caller already specified `--window-id`: avoid computing 400-pt occlusion grids
+        // or reading AX titles for unrelated windows of the same app (~10x faster on multi-window apps).
+        if let targetWid = query.windowId {
+            let cgList = ax.cgWindowList()
+            var zOrderForPid = 0
+            for w in cgList {
+                let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+                if pid != appTarget.pid { continue }
+                let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+                if layer != 0 { continue }
+                let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+                if alpha <= 0.01 { continue }
+                let wid = (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+                let bounds = ax.rectFromCgBounds(w[kCGWindowBounds as String] as? [String: Any])
+                if bounds.w < 10 || bounds.h < 10 { continue }
+                if wid == targetWid {
+                    // Reject fading ghost windows that AXWindows has already removed.
+                    if alpha < 0.98, let liveIds = appWindowIds(pid: appTarget.pid), !liveIds.contains(targetWid) {
+                        break
+                    }
+                    var title = (w[kCGWindowName as String] as? String) ?? ""
+                    if includeVisualMeta && title.isEmpty, AXIsProcessTrusted(), let axWin = findAxWindow(pid: appTarget.pid, windowId: targetWid) {
+                        title = ax.stringAttr(axWin, kAXTitleAttribute) ?? ""
+                    }
+                    let appObj = NSRunningApplication(processIdentifier: appTarget.pid)
+                    let isHidden = appObj?.isHidden ?? false
+                    let occ = includeVisualMeta ? ax.computeOcclusion(windowId: wid, targetRect: bounds, cgList: cgList) : (ratio: 0.0, occludedBy: [String]())
+                    let state: String = {
+                        if !includeVisualMeta { return isHidden ? "hidden" : "normal" }
+                        if isHidden { return "hidden" }
+                        let frontPid = ax.frontmostPid()
+                        let isFront = (frontPid != nil) ? (appTarget.pid == frontPid) : (appObj?.isActive ?? false)
+                        if zOrderForPid == 0 && isFront { return "foreground_top" }
+                        if occ.ratio >= 0.85 { return "behind_other_windows" }
+                        if occ.ratio > 0.05 { return "partially_occluded" }
+                        return "background_unoccluded"
+                    }()
+                    let wi = WindowInfo(
+                        windowId: wid,
+                        bundleId: appTarget.bundleId,
+                        appName: appTarget.name,
+                        pid: appTarget.pid,
+                        title: title,
+                        state: state,
+                        minimized: false,
+                        hidden: isHidden,
+                        maximized: false,
+                        occlusionRatio: occ.ratio,
+                        occludedBy: occ.occludedBy,
+                        bounds: bounds,
+                        displayId: includeVisualMeta ? ax.displayId(for: bounds) : 0
+                    )
+                    return (withWindow(appTarget, wid: wi.windowId, title: wi.title), wi)
+                }
+                zOrderForPid += 1
+            }
+            // Fall back to AXWindows so minimized/hidden/not-yet-onscreen windows remain addressable.
+            let axWins = axWindowsForApp(pid: appTarget.pid, timeoutSec: 0.4)
+            if let axWin = axWins.first(where: { ax.axWindowId(of: $0) == targetWid }) {
+                let wid = ax.axWindowId(of: axWin) ?? targetWid
+                let title = ax.stringAttr(axWin, kAXTitleAttribute) ?? ""
+                let bounds = ax.frame(of: axWin) ?? RectDTO(x: 0, y: 0, w: 0, h: 0)
+                let minimized = ax.boolAttr(axWin, kAXMinimizedAttribute) ?? false
+                let appHidden = NSRunningApplication(processIdentifier: appTarget.pid)?.isHidden ?? false
+                let state = minimized ? "minimized" : (appHidden ? "hidden" : "offscreen")
+                let wi = WindowInfo(
+                    windowId: wid, bundleId: appTarget.bundleId, appName: appTarget.name, pid: appTarget.pid, title: title,
+                    state: state, minimized: minimized, hidden: appHidden, maximized: false,
+                    occlusionRatio: 0.0, occludedBy: [], bounds: bounds, displayId: ax.displayId(for: bounds)
+                )
+                return (withWindow(appTarget, wid: wid, title: title), wi)
+            }
+            throw DriverError(.targetNotFound, "Window \(targetWid) not found for app '\(appTarget.name)'.")
+        }
+
+        let listed = try listWindowsInternal(target: TargetQuery(pid: appTarget.pid), enrichAxTitles: true)
+        let wins = listed.windows
+        let axWins = listed.scopedAxWins
+        let axWinIds = listed.scopedAxIds
 
         func makeOffscreenWindowInfo(axWin: AXUIElement) -> (CanonicalTarget, WindowInfo) {
             let wid = ax.axWindowId(of: axWin) ?? 0
@@ -366,7 +543,7 @@ public final class DarwinAppWindowService {
                 return (withWindow(appTarget, wid: w.windowId, title: w.title), w)
             }
             // Fall back to AXWindows so minimized/hidden windows remain addressable (e.g. `window --op unminimize`).
-            if let axWin = axWindowsForApp(pid: appTarget.pid).first(where: { ax.axWindowId(of: $0) == wid }) {
+            if let axWin = axWins.first(where: { ax.axWindowId(of: $0) == wid }) {
                 return makeOffscreenWindowInfo(axWin: axWin)
             }
             throw DriverError(.targetNotFound, "Window \(wid) not found for app '\(appTarget.name)'.")
@@ -379,7 +556,7 @@ public final class DarwinAppWindowService {
             if matches.count > 1 {
                 throw DriverError(.ambiguous, "Multiple windows in '\(appTarget.name)' matched title '\(wTitle)'.", hint: "Specify --window-id from candidates.", data: ["candidates": matches.map { $0.toDict() }])
             }
-            let axMatches = axWindowsForApp(pid: appTarget.pid).filter {
+            let axMatches = axWins.filter {
                 (ax.stringAttr($0, kAXTitleAttribute) ?? "").lowercased().contains(lower)
             }
             if axMatches.count == 1, let axWin = axMatches.first {
@@ -392,14 +569,11 @@ public final class DarwinAppWindowService {
             throw DriverError(.targetNotFound, "No window in '\(appTarget.name)' matched title '\(wTitle)'.")
         }
 
-        let axWinIds: Set<Int> = AXIsProcessTrusted()
-            ? Set(axWindowsForApp(pid: appTarget.pid).compactMap { ax.axWindowId(of: $0) })
-            : []
         if let chosen = Self.selectDefaultWindow(from: wins, axWindowIds: axWinIds) {
             return (withWindow(appTarget, wid: chosen.windowId, title: chosen.title), chosen)
         }
 
-        if let axWin = axWindowsForApp(pid: appTarget.pid).first {
+        if let axWin = axWins.first {
             return makeOffscreenWindowInfo(axWin: axWin)
         }
 
@@ -471,6 +645,13 @@ public final class DarwinAppWindowService {
             return (["ok": true, "op": op, "target": resolved.toDict()], nil)
 
         case "close":
+            if let parentId = ax.axWindowId(of: axWin), parentId != winInfo.windowId {
+                throw DriverError(
+                    .config,
+                    "Window \(winInfo.windowId) is a sheet of window \(parentId); closing it would close the parent document.",
+                    hint: "Press one of the sheet's buttons (snapshot --window-id \(parentId) --scope sheet)."
+                )
+            }
             guard let closeBtn = ax.elementAttr(axWin, kAXCloseButtonAttribute) else {
                 throw DriverError(.actionFailed, "Window does not expose an AXCloseButton.")
             }
@@ -518,6 +699,11 @@ public final class DarwinAppWindowService {
         default:
             throw DriverError(.config, "Unsupported os.window_op '\(op)'. Expected focus|raise|move|resize|minimize|unminimize|close.")
         }
+    }
+
+    public func appWindowIds(pid: Int32) -> Set<Int>? {
+        guard AXIsProcessTrusted(), let wins = axWindowsForAppIfReadable(pid: pid, timeoutSec: 0.4) else { return nil }
+        return Set(wins.compactMap { ax.axWindowId(of: $0) })
     }
 
     public func axWindowsForAppIfReadable(pid: Int32, timeoutSec: Float = 1.0) -> [AXUIElement]? {

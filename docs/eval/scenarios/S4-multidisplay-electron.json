@@ -1,6 +1,6 @@
 {
   "id": "S4",
-  "version": 1,
+  "version": 2,
   "title": "Multi-Display & Electron Read-Only Probe",
   "status": "active",
   "suite": "smoke",
@@ -22,10 +22,10 @@
     { "id": "S4.workspace", "desc": "workspace.summary returns multi-display overview", "match": { "cmd": "adapter.workspace.summary" }, "expect": { "_exit": 0 } },
     { "id": "S4.ide-probe", "desc": "ide.probe returns recommended_tier and sampled_ax_nodes", "match": { "cmd": "adapter.ide.probe" }, "expect": { "recommended_tier": { "$exists": true }, "sampled_ax_nodes": { "$exists": true } } },
     { "id": "S4.snapshot-budget", "desc": "Single snapshot stdout <= 8200 chars", "match": { "cmd": "snapshot" }, "expect": { "_exit": 0, "_stdout_chars": { "$lte": 8200 } }, "capabilities": ["CAP-SNAP-BUDGET"] },
-    { "id": "S4.occlusion", "desc": "Frontmost normal-layer window has occlusion_ratio == 0", "manual": true, "capabilities": ["CAP-OCCLUSION-LAYER"] }
+    { "id": "S4.occlusion", "desc": "Frontmost normal-layer window has occlusion_ratio == 0", "grader": "s4_occlusion", "capabilities": ["CAP-OCCLUSION-LAYER"] }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },
-    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" }
+    { "version": 2, "date": "2027-01-01", "note": "Upgraded S4.occlusion to deterministic machine grader" }
   ]
 }

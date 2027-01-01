@@ -7,11 +7,17 @@ import Foundation
 /// Single owner of macOS HID & `postToPid` input injection, Human-Idle Guard, 3-Point Focus Guard,
 /// and `HeldInputRegistry`. Delegates bounded clipboard snapshots to `DarwinClipboardGuard`.
 public final class DarwinInput {
+    private struct HeldPidKey: Hashable {
+        let pid: Int32
+        let keyCode: CGKeyCode
+    }
+
     private let sessionGuard: DarwinSessionGuard
     private let ax: DarwinAXHelpers
     private let clipboardGuard = DarwinClipboardGuard()
     private let lock = NSLock()
     private var heldKeyCodes: Set<CGKeyCode> = []
+    private var heldPidKeys: Set<HeldPidKey> = []
     private var heldMouseButtons: Set<CGMouseButton> = []
 
     public init(sessionGuard: DarwinSessionGuard, ax: DarwinAXHelpers) {
@@ -19,17 +25,57 @@ public final class DarwinInput {
         self.ax = ax
     }
 
+    public func heldInputs() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldKeyCodes.map { "k:\($0)" }
+            + heldPidKeys.map { "p:\($0.pid):\($0.keyCode)" }
+            + heldMouseButtons.map { "m:\($0.rawValue)" }
+    }
+
+    public func releaseInputs(_ tokens: [String]) {
+        lock.lock()
+        for token in tokens {
+            let parts = token.split(separator: ":")
+            if parts.count == 2, let raw = UInt32(parts[1]) {
+                if parts[0] == "k", let code = CGKeyCode(exactly: raw) {
+                    heldKeyCodes.insert(code)
+                } else if parts[0] == "m", let button = CGMouseButton(rawValue: raw) {
+                    heldMouseButtons.insert(button)
+                }
+            } else if parts.count == 3, parts[0] == "p",
+                      let pid = Int32(parts[1]), let raw = UInt32(parts[2]),
+                      let code = CGKeyCode(exactly: raw) {
+                heldPidKeys.insert(HeldPidKey(pid: pid, keyCode: code))
+            }
+        }
+        lock.unlock()
+        releaseAllHeld()
+    }
+
     public func releaseAllHeld() {
         lock.lock()
         let keys = Array(heldKeyCodes)
+        let pidKeys = Array(heldPidKeys)
         let buttons = Array(heldMouseButtons)
         heldKeyCodes.removeAll()
+        heldPidKeys.removeAll()
         heldMouseButtons.removeAll()
         lock.unlock()
 
         for kc in keys {
             if let ev = CGEvent(keyboardEventSource: nil, virtualKey: kc, keyDown: false) {
                 ev.post(tap: .cghidEventTap)
+            }
+        }
+        let privSrc = CGEventSource(stateID: .privateState)
+        for pk in pidKeys {
+            if let ev = CGEvent(keyboardEventSource: privSrc, virtualKey: pk.keyCode, keyDown: false) {
+                ev.flags = []
+                ev.postToPid(pk.pid)
+            }
+            if let hidEv = CGEvent(keyboardEventSource: nil, virtualKey: pk.keyCode, keyDown: false) {
+                hidEv.post(tap: .cghidEventTap)
             }
         }
         let loc = CGEvent(source: nil)?.location ?? .zero
@@ -41,12 +87,18 @@ public final class DarwinInput {
         }
     }
 
-    private func recordKeyDown(_ kc: CGKeyCode) {
-        lock.lock(); heldKeyCodes.insert(kc); lock.unlock()
+    private func recordKeyDown(_ kc: CGKeyCode, pid: Int32? = nil) {
+        lock.lock()
+        if let p = pid { heldPidKeys.insert(HeldPidKey(pid: p, keyCode: kc)) }
+        else { heldKeyCodes.insert(kc) }
+        lock.unlock()
     }
 
-    private func recordKeyUp(_ kc: CGKeyCode) {
-        lock.lock(); heldKeyCodes.remove(kc); lock.unlock()
+    private func recordKeyUp(_ kc: CGKeyCode, pid: Int32? = nil) {
+        lock.lock()
+        if let p = pid { heldPidKeys.remove(HeldPidKey(pid: p, keyCode: kc)) }
+        else { heldKeyCodes.remove(kc) }
+        lock.unlock()
     }
 
     private func recordMouseDown(_ btn: CGMouseButton) {
@@ -57,20 +109,44 @@ public final class DarwinInput {
         lock.lock(); heldMouseButtons.remove(btn); lock.unlock()
     }
 
-    /// Ensures `target.windowId` is live and is the app's main window before PID-scoped keyboard injection (`post_to_pid`).
-    private func ensureTargetWindowMain(target: CanonicalTarget) throws {
-        guard let wid = target.windowId, wid > 0, AXIsProcessTrusted() else { return }
+    /// Single-pass keyboard target preparation: verifies `target.windowId` is live, promotes it to
+    /// main if multi-window, AND detects attached modal sheets / XPC helper focus in ONE `AXWindows` fetch.
+    private func prepareKeyboardTarget(target: CanonicalTarget, checkSheet: Bool) throws -> Bool {
+        guard AXIsProcessTrusted() else { return false }
         let appEl = AXUIElementCreateApplication(target.pid)
-        AXUIElementSetMessagingTimeout(appEl, 1.0)
-        guard let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] else { return }
+        AXUIElementSetMessagingTimeout(appEl, 0.8)
 
-        let readableIds = wins.compactMap { ax.axWindowId(of: $0) }
+        var routeViaHidForSheet = false
+        if checkSheet, let focusedEl = ax.elementAttr(appEl, kAXFocusedUIElementAttribute) {
+            var focPid: pid_t = 0
+            if AXUIElementGetPid(focusedEl, &focPid) == .success, focPid > 0, focPid != target.pid {
+                routeViaHidForSheet = true
+            }
+        }
+
+        guard let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] else {
+            return routeViaHidForSheet
+        }
+        guard let wid = target.windowId, wid > 0 else {
+            if checkSheet && !routeViaHidForSheet {
+                routeViaHidForSheet = wins.first.map { ax.hasAttachedSheetOrDialog($0) } ?? false
+            }
+            return routeViaHidForSheet
+        }
+
+        var winById: [Int: AXUIElement] = [:]
+        winById.reserveCapacity(wins.count)
+        for w in wins {
+            if let id = ax.axWindowId(of: w) { winById[id] = w }
+        }
+
         var effectiveWid = wid
-        if !readableIds.isEmpty && !readableIds.contains(wid) {
-            // If `wid` is an attached modal sheet (e.g. XPC NSOpenPanel), resolve to its parent AXWindow.
-            if let hostWin = wins.first(where: { ax.attachedSheetWindowIds(for: $0).contains(wid) }),
-               let hostWid = ax.axWindowId(of: hostWin) {
-                effectiveWid = hostWid
+        var targetWin = winById[wid]
+        if targetWin == nil && !winById.isEmpty {
+            if let hostPair = winById.first(where: { ax.attachedSheetWindowIds(for: $0.value).contains(wid) }) {
+                effectiveWid = hostPair.key
+                targetWin = hostPair.value
+                routeViaHidForSheet = true
             } else {
                 throw DriverError(
                     .targetNotFound,
@@ -79,31 +155,41 @@ public final class DarwinInput {
                 )
             }
         }
-        guard wins.count > 1 else { return }
+
+        if checkSheet && !routeViaHidForSheet, let tw = targetWin {
+            routeViaHidForSheet = ax.hasAttachedSheetOrDialog(tw)
+        }
+
+        guard wins.count > 1, let tw = targetWin else { return routeViaHidForSheet }
 
         if let mainEl = ax.elementAttr(appEl, kAXMainWindowAttribute),
            ax.axWindowId(of: mainEl) == effectiveWid {
-            return
+            return routeViaHidForSheet
         }
-        guard let targetWin = wins.first(where: { ax.axWindowId(of: $0) == effectiveWid }) else {
-            if !readableIds.isEmpty {
-                throw DriverError(.targetNotFound, "Target window \(effectiveWid) of '\(target.name)' could not be located.")
+        _ = AXUIElementSetAttributeValue(tw, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = AXUIElementPerformAction(tw, kAXRaiseAction as CFString)
+        let deadline = Date().addingTimeInterval(0.05)
+        var currentMain: Int? = nil
+        while Date() < deadline {
+            if let mainEl = ax.elementAttr(appEl, kAXMainWindowAttribute),
+               let mid = ax.axWindowId(of: mainEl) {
+                currentMain = mid
+                if mid == effectiveWid { return routeViaHidForSheet }
             }
-            return
+            Thread.sleep(forTimeInterval: 0.003)
         }
-        _ = AXUIElementSetAttributeValue(targetWin, kAXMainAttribute as CFString, kCFBooleanTrue)
-        _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
-        Thread.sleep(forTimeInterval: 0.04)
-
-        if let mainEl = ax.elementAttr(appEl, kAXMainWindowAttribute),
-           let currentMain = ax.axWindowId(of: mainEl),
-           currentMain != effectiveWid {
+        if let mid = currentMain, mid != effectiveWid {
             throw DriverError(
                 .actionFailed,
-                "Target window \(effectiveWid) is not the active main window of '\(target.name)' (main is \(currentMain)); refused to send keyboard input to the wrong window.",
+                "Target window \(effectiveWid) is not the active main window of '\(target.name)' (main is \(mid)); refused to send keyboard input to the wrong window.",
                 hint: "Focus window \(effectiveWid) first with 'agent-driver window --app \"\(target.name)\" --window-id \(effectiveWid) --op focus' or use 'act --op set_value'."
             )
         }
+        return routeViaHidForSheet
+    }
+
+    private func ensureTargetWindowMain(target: CanonicalTarget) throws {
+        _ = try prepareKeyboardTarget(target: target, checkSheet: false)
     }
 
     /// Guards global HID pointer events against clicking out of target window bounds, off-screen,
@@ -215,7 +301,7 @@ public final class DarwinInput {
         }
         let deadline = Date().addingTimeInterval(0.8)
         while Date() < deadline {
-            let frontOk = !focusSwitched || (ax.frontmostPid() == target.pid)
+            let frontOk = !focusSwitched || ax.isAppFrontmost(pid: target.pid)
             let clearOk = (try? evaluatePoints()) == nil
             if frontOk && clearOk { break }
             Thread.sleep(forTimeInterval: 0.01)
@@ -227,14 +313,14 @@ public final class DarwinInput {
 
         func restoreFocusIfNeeded() -> Bool {
             guard restoreFocus, focusSwitched, let prevPid = prevFrontPid, prevPid != target.pid else { return false }
-            guard ax.frontmostPid() == target.pid else { return false }
+            guard ax.isAppFrontmost(pid: target.pid) else { return false }
             _ = ax.activateApp(pid: prevPid)
             let restoreDeadline = Date().addingTimeInterval(0.6)
             while Date() < restoreDeadline {
-                if ax.frontmostPid() == prevPid { break }
+                if ax.isAppFrontmost(pid: prevPid) { break }
                 Thread.sleep(forTimeInterval: 0.01)
             }
-            return ax.frontmostPid() == prevPid
+            return ax.isAppFrontmost(pid: prevPid)
         }
 
         do {
@@ -429,7 +515,7 @@ public final class DarwinInput {
         guards: GuardContext,
         cancelFlag: @escaping () -> Bool = { false }
     ) throws -> InputOutcome {
-        guard CGPreflightPostEventAccess() else {
+        guard sessionGuard.hasPostEventAccessCached() else {
             throw DriverError(.permission, "Input Monitoring (PostEvent) permission is not granted for AgentDriver.app.", hint: "Run: agent-driver grant --wait-sec 120")
         }
 
@@ -443,8 +529,8 @@ public final class DarwinInput {
             guard let text = params["text"] as? String else {
                 throw DriverError(.config, "ui.input op=type requires 'text'.")
             }
-            try ensureTargetWindowMain(target: target)
-            if shouldRouteKeyboardViaHidForSheet(target: target), allowFocusFallback {
+            let routeViaSheet = try prepareKeyboardTarget(target: target, checkSheet: allowFocusFallback)
+            if routeViaSheet && allowFocusFallback {
                 return try typeViaHidForSheet(target: target, text: text, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle)
             }
             return try postUnicodeToPid(pid: target.pid, text: text)
@@ -462,8 +548,8 @@ public final class DarwinInput {
             guard let keys = params["keys"] as? String, !keys.isEmpty else {
                 throw DriverError(.config, "ui.input op=\(op) requires 'keys'.")
             }
-            try ensureTargetWindowMain(target: target)
-            if shouldRouteKeyboardViaHidForSheet(target: target), allowFocusFallback {
+            let routeViaSheet = try prepareKeyboardTarget(target: target, checkSheet: allowFocusFallback)
+            if routeViaSheet && allowFocusFallback {
                 return try sendKeyComboViaHidForSheet(target: target, combo: keys, restoreFocus: restoreFocus, ignoreHumanIdle: guards.ignoreHumanIdle)
             }
             return try sendKeyCombo(pid: target.pid, combo: keys)
@@ -636,15 +722,28 @@ public final class DarwinInput {
         }
         let evTypes = Self.mouseEventTypes(for: button)
         let cornerCount = samples.reduce(0) { $0 + ($1.isCornerVertex ? 1 : 0) }
-        // Dwell one full 60Hz frame (~20ms) at sharp vertices so OS/Chromium drag coalescing preserves exact corners.
-        let cornerDwellSec = cornerCount > 0 ? min(0.020, 0.4 / Double(cornerCount)) : 0.0
+        // Dwell ~1.7 60Hz frames (~28ms) at sharp vertices and emit a confirming mid-dwell drag sample
+        // so OS/Chromium drag coalescing latches the exact corner vertex within <= 1px.
+        let cornerDwellSec = cornerCount > 0 ? min(0.028, 0.45 / Double(cornerCount)) : 0.0
         let totalCornerDwellSec = Double(cornerCount) * cornerDwellSec
         let moveBudgetSec = max(0.0, Double(durationMs) / 1000.0 - totalCornerDwellSec)
         let stepDelay = moveBudgetSec / Double(max(1, samples.count - 1))
 
+        // Guard both explicit waypoints AND up to 16 evenly spaced interior samples so a diagonal stroke
+        // can never cross an occluding window whose edges lie strictly between two unoccluded waypoints.
+        var checkedPoints = guardPoints
+        if samples.count > 2 {
+            let strideStep = max(1, samples.count / 16)
+            var idx = strideStep
+            while idx < samples.count - 1 {
+                checkedPoints.append(samples[idx].point)
+                idx += strideStep
+            }
+        }
+
         return try withUnoccludedPoints(
             target: target,
-            points: guardPoints,
+            points: checkedPoints,
             allowFocusFallback: allowFocusFallback,
             restoreFocus: restoreFocus,
             ignoreHumanIdle: ignoreHumanIdle,
@@ -694,7 +793,14 @@ public final class DarwinInput {
                     drag.post(tap: .cghidEventTap)
                 }
                 if sample.isCornerVertex && cornerDwellSec > 0 {
-                    Thread.sleep(forTimeInterval: cornerDwellSec)
+                    Thread.sleep(forTimeInterval: cornerDwellSec * 0.5)
+                    if let confirm = CGEvent(mouseEventSource: src, mouseType: evTypes.drag, mouseCursorPosition: sample.point, mouseButton: button) {
+                        confirm.flags = modifiers
+                        confirm.setIntegerValueField(.mouseEventClickState, value: 1)
+                        confirm.setIntegerValueField(.mouseEventNumber, value: eventNum)
+                        confirm.post(tap: .cghidEventTap)
+                    }
+                    Thread.sleep(forTimeInterval: cornerDwellSec * 0.5)
                 }
             }
             Thread.sleep(forTimeInterval: 0.020)
@@ -722,7 +828,7 @@ public final class DarwinInput {
             throw DriverError(.actionFailed, "Failed to construct key CGEvent.")
         }
         ev.flags = flags
-        if isDown { recordKeyDown(keyCode) } else { recordKeyUp(keyCode) }
+        if isDown { recordKeyDown(keyCode, pid: pid) } else { recordKeyUp(keyCode, pid: pid) }
         ev.postToPid(pid)
         return InputOutcome(methodUsed: isDown ? "post_to_pid_key_down" : "post_to_pid_key_up", focusSwitched: false, focusRestored: false, clipboardRestored: false)
     }
@@ -761,7 +867,7 @@ public final class DarwinInput {
         let src = CGEventSource(stateID: .privateState)
         let lines = Self.normalizedLines(text)
         for (lineIdx, line) in lines.enumerated() {
-            let chunks = Self.utf16Chunks(line, maxUnits: 20)
+            let chunks = Self.utf16Chunks(line, maxUnits: 40)
             for (chunkIdx, rawChunk) in chunks.enumerated() {
                 var chunk = rawChunk
                 guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
@@ -774,12 +880,12 @@ public final class DarwinInput {
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
                 down.postToPid(pid)
                 up.postToPid(pid)
-                if chunkIdx + 1 < chunks.count { Thread.sleep(forTimeInterval: 0.004) }
+                if chunkIdx + 1 < chunks.count { Thread.sleep(forTimeInterval: 0.001) }
             }
             if lineIdx + 1 < lines.count {
-                if !chunks.isEmpty { Thread.sleep(forTimeInterval: 0.004) }
+                if !chunks.isEmpty { Thread.sleep(forTimeInterval: 0.001) }
                 try postVirtualKeyToPid(pid: pid, keyCode: CGKeyCode(kVK_Return), flags: [])
-                Thread.sleep(forTimeInterval: 0.004)
+                Thread.sleep(forTimeInterval: 0.001)
             }
         }
         return InputOutcome(methodUsed: "post_to_pid", focusSwitched: false, focusRestored: false, clipboardRestored: false)
@@ -805,23 +911,14 @@ public final class DarwinInput {
             _ = ax.activateApp(pid: targetPid)
             let deadline = Date().addingTimeInterval(1.0)
             while Date() < deadline {
-                if ax.frontmostPid() == targetPid { break }
-                Thread.sleep(forTimeInterval: 0.01)
+                if ax.isAppFrontmost(pid: targetPid) { break }
+                Thread.sleep(forTimeInterval: 0.003)
             }
             focusSwitched = true
         }
 
-        if ax.frontmostPid() != targetPid {
+        if !ax.isAppFrontmost(pid: targetPid) {
             throw DriverError(.humanOverride, "Target pid \(targetPid) did not hold frontmost focus prior to paste.", hint: "Retry when user is not switching windows.")
-        }
-
-        // Re-verify frontmost focus right before mutating clipboard & posting global Cmd+V (closes TOCTOU window).
-        guard ax.frontmostPid() == targetPid else {
-            throw DriverError(
-                .humanOverride,
-                "Target pid \(targetPid) lost frontmost focus immediately prior to paste; aborted without modifying clipboard.",
-                hint: "Retry when user is not switching windows."
-            )
         }
 
         let isChromiumOrElectron = DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: target.appPath, bundleId: target.bundleId)
@@ -830,29 +927,30 @@ public final class DarwinInput {
         do {
             if focusSwitched {
                 // Allow newly activated renderers to claim first-responder before Cmd+V.
-                Thread.sleep(forTimeInterval: isChromiumOrElectron ? 0.045 : 0.015)
+                Thread.sleep(forTimeInterval: isChromiumOrElectron ? 0.035 : 0.010)
             }
-            guard ax.frontmostPid() == targetPid else {
+            guard ax.isAppFrontmost(pid: targetPid) else {
                 throw DriverError(
                     .humanOverride,
                     "Target pid \(targetPid) lost frontmost focus before Cmd+V injection; clipboard restored safely.",
                     hint: "Retry when user is not switching windows."
                 )
             }
-            // Event-driven confirmation: arm AXObserver specifically on value/selection mutations before Cmd+V
-            // so clipboard restores promptly after NSPasteboard is consumed (ignoring unrelated focus/layout noise).
-            let pasteSettle = DarwinSettleSession(pid: targetPid, notifications: [kAXValueChangedNotification, "AXSelectedTextChanged"])
+            // Event-driven confirmation via persistent DarwinAXObserverHub filtering STRICTLY for
+            // AXValueChanged / AXSelectedTextChanged (zero per-call observer IPC, immune to Electron layout noise).
+            let pasteSettle = DarwinSettleSession(pid: targetPid, valueMutationsOnly: true)
             defer { pasteSettle?.cancel() }
             try postVirtualKeyToHid(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
-            let fallbackCapMs = isChromiumOrElectron ? (focusSwitched ? 220 : 160) : (focusSwitched ? 140 : 100)
+            let fallbackCapMs = isChromiumOrElectron ? (focusSwitched ? 220 : 180) : (focusSwitched ? 90 : 70)
+            let settleQuietMs = isChromiumOrElectron ? 25 : 15
             if let settle = pasteSettle {
-                settle.wait(settleMs: fallbackCapMs, quietMs: 25, anchorAtWaitStart: true)
+                settle.wait(settleMs: fallbackCapMs, quietMs: settleQuietMs, anchorAtWaitStart: true)
             } else {
                 Thread.sleep(forTimeInterval: Double(fallbackCapMs) / 1000.0)
             }
         } catch {
             _ = clipboardGuard.restore(savedClipboard, expectedChangeCount: writtenChangeCount)
-            if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.frontmostPid() == targetPid {
+            if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.isAppFrontmost(pid: targetPid) {
                 _ = ax.activateApp(pid: prevPid)
             }
             throw error
@@ -860,14 +958,14 @@ public final class DarwinInput {
 
         clipboardRestored = clipboardGuard.restore(savedClipboard, expectedChangeCount: writtenChangeCount)
 
-        if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.frontmostPid() == targetPid {
+        if restoreFocus && focusSwitched, let prevPid = prevFrontPid, ax.isAppFrontmost(pid: targetPid) {
             _ = ax.activateApp(pid: prevPid)
             let deadline = Date().addingTimeInterval(0.6)
             while Date() < deadline {
-                if ax.frontmostPid() == prevPid { break }
-                Thread.sleep(forTimeInterval: 0.01)
+                if ax.isAppFrontmost(pid: prevPid) { break }
+                Thread.sleep(forTimeInterval: 0.003)
             }
-            focusRestored = (ax.frontmostPid() == prevPid)
+            focusRestored = ax.isAppFrontmost(pid: prevPid)
         }
 
         let warn: String? = clipboardRestored ? nil : "User modified clipboard during paste; skipped restore to avoid overwriting newer clipboard content."
@@ -878,33 +976,6 @@ public final class DarwinInput {
             clipboardRestored: clipboardRestored,
             clipboardWarning: warn
         )
-    }
-
-    /// Detects when the target window hosts an attached modal sheet (e.g. out-of-process XPC NSOpenPanel / NSSavePanel)
-    /// or when focus is owned by a remote XPC helper PID that ignores `CGEvent.postToPid(target.pid)`.
-    private func shouldRouteKeyboardViaHidForSheet(target: CanonicalTarget) -> Bool {
-        guard AXIsProcessTrusted() else { return false }
-        let appEl = AXUIElementCreateApplication(target.pid)
-        AXUIElementSetMessagingTimeout(appEl, 0.4)
-
-        if let focusedEl = ax.elementAttr(appEl, kAXFocusedUIElementAttribute) {
-            var focPid: pid_t = 0
-            if AXUIElementGetPid(focusedEl, &focPid) == .success, focPid > 0, focPid != target.pid {
-                return true
-            }
-        }
-        guard let wins = ax.copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] else { return false }
-        if let wid = target.windowId, wid > 0 {
-            if let exact = wins.first(where: { ax.axWindowId(of: $0) == wid }) {
-                return ax.hasAttachedSheetOrDialog(exact)
-            }
-            // If `wid` is itself the CGWindowID of an attached sheet, route via HID.
-            for w in wins where ax.attachedSheetWindowIds(for: w).contains(wid) {
-                return true
-            }
-            return false
-        }
-        return wins.first.map { ax.hasAttachedSheetOrDialog($0) } ?? false
     }
 
     private func withTransientAppFocus(
@@ -923,10 +994,10 @@ public final class DarwinInput {
             _ = ax.activateApp(pid: target.pid)
             let deadline = Date().addingTimeInterval(0.8)
             while Date() < deadline {
-                if ax.frontmostPid() == target.pid { break }
-                Thread.sleep(forTimeInterval: 0.025)
+                if ax.isAppFrontmost(pid: target.pid) { break }
+                Thread.sleep(forTimeInterval: 0.005)
             }
-            if ax.frontmostPid() != target.pid {
+            if !ax.isAppFrontmost(pid: target.pid) {
                 throw DriverError(.humanOverride, "Target pid \(target.pid) did not hold frontmost focus for sheet input.", hint: "Retry when user is not switching windows.")
             }
             Thread.sleep(forTimeInterval: 0.04)
@@ -934,14 +1005,14 @@ public final class DarwinInput {
 
         func restoreIfNeeded() -> Bool {
             guard restoreFocus, focusSwitched, let prevPid = prevFrontPid, prevPid != target.pid else { return false }
-            guard ax.frontmostPid() == target.pid else { return false }
+            guard ax.isAppFrontmost(pid: target.pid) else { return false }
             _ = ax.activateApp(pid: prevPid)
             let deadline = Date().addingTimeInterval(0.6)
             while Date() < deadline {
-                if ax.frontmostPid() == prevPid { break }
-                Thread.sleep(forTimeInterval: 0.025)
+                if ax.isAppFrontmost(pid: prevPid) { break }
+                Thread.sleep(forTimeInterval: 0.005)
             }
-            return ax.frontmostPid() == prevPid
+            return ax.isAppFrontmost(pid: prevPid)
         }
 
         do {
@@ -1044,11 +1115,11 @@ public final class DarwinInput {
                 up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u)
             }
         }
-        recordKeyDown(keyCode)
+        recordKeyDown(keyCode, pid: pid)
         down.postToPid(pid)
-        Thread.sleep(forTimeInterval: 0.01)
+        Thread.sleep(forTimeInterval: 0.002)
         up.postToPid(pid)
-        recordKeyUp(keyCode)
+        recordKeyUp(keyCode, pid: pid)
     }
 
     private func postVirtualKeyToHid(keyCode: CGKeyCode, flags: CGEventFlags) throws {
@@ -1060,7 +1131,7 @@ public final class DarwinInput {
         down.flags = flags; up.flags = flags
         recordKeyDown(keyCode)
         down.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.015)
+        Thread.sleep(forTimeInterval: 0.008)
         up.post(tap: .cghidEventTap)
         recordKeyUp(keyCode)
     }

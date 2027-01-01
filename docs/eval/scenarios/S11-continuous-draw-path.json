@@ -1,6 +1,6 @@
 {
   "id": "S11",
-  "version": 1,
+  "version": 2,
   "title": "Continuous Multi-Point Draw Path & Normalized Multi-Display Coordinates",
   "status": "active",
   "suite": "extended",
@@ -55,11 +55,12 @@
     {
       "id": "S11.bbox-accuracy",
       "desc": "Rendered bounding box matches normalized calculation within <= 2 px across multi-display negative coords with zero stuck inputs",
-      "manual": true,
+      "grader": "s11_bbox_accuracy",
       "capabilities": ["CAP-DRAW-PATH-COORDS"]
     }
   ],
   "changelog": [
-    { "version": 1, "date": "2026-12-31", "note": "Added extended scenario covering continuous draw_path strokes, normalized multi-display coords, and optional vision capture verification" }
+    { "version": 1, "date": "2026-12-31", "note": "Added extended scenario covering continuous draw_path strokes, normalized multi-display coords, and optional vision capture verification" },
+    { "version": 2, "date": "2027-01-01", "note": "Upgraded S11.bbox-accuracy to deterministic geometry machine grader" }
   ]
 }

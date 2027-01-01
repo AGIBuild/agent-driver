@@ -22,6 +22,12 @@ def check_status(check: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
     if check.get("manual"):
         manual = [e["pass"] for e in events if e.get("kind") == "check" and e.get("check") == check["id"]]
         return ("pass" if manual[-1] else "fail") if manual else "not_run"
+    if check.get("grader"):
+        graded = [e["checks"][check["id"]] for e in events
+                  if e.get("kind") == "end" and check["id"] in e.get("checks", {})]
+        if not graded:
+            return "not_run"
+        return "pass" if graded[-1] else "fail"
     hits = [e["checks"][check["id"]] for e in events
             if e.get("kind") == "exec" and check["id"] in e.get("checks", {})]
     if not hits:
@@ -65,8 +71,10 @@ def summarize_scenario(frozen: Dict[str, Any], events: List[Dict[str, Any]]) -> 
 
     if "fail" in invariants.values() or any(c["status"] == "fail" for c in checks):
         result = "fail"
-    elif not execs or not ends or any(c["status"] == "not_run" for c in checks):
+    elif not execs:
         result = "not_run"
+    elif not ends or any(c["status"] == "not_run" for c in checks):
+        result = "incomplete"
     else:
         result = "pass"
 
@@ -124,9 +132,16 @@ def regressions(scenarios: List[Dict[str, Any]], baseline: Optional[Dict[str, An
         base = previous.get((sc["id"], sc["hash"]))
         if not base or sc["result"] == "not_run":
             continue
-        if sc["op_chars"] > base["op_chars"] * 1.3:
+        delta_chars = sc["op_chars"] - base["op_chars"]
+        budget_chars = sc.get("stdout_budget_chars") or 0
+        # Ignore small sub-budget LLM variance (e.g. 1.2k -> 2.2k on a 12k budget);
+        # flag genuine bloat when >30% AND (>=4000 chars delta or >75% of scenario budget).
+        if sc["op_chars"] > base["op_chars"] * 1.3 and (
+            delta_chars >= 4000 or (budget_chars > 0 and sc["op_chars"] > budget_chars * 0.75)
+        ):
             found.append(f"{sc['id']} stdout {base['op_chars']} -> {sc['op_chars']} chars (>30%)")
-        if sc["steps"] > base["steps"] * 1.25:
+        delta_steps = sc["steps"] - base["steps"]
+        if sc["steps"] > base["steps"] * 1.25 and delta_steps >= 2:
             found.append(f"{sc['id']} steps {base['steps']} -> {sc['steps']} (>25%)")
     return found
 
@@ -146,7 +161,14 @@ def evaluate(summary: Dict[str, Any], required: List[str], baseline: Optional[Di
         reasons.append("code gate failed")
     for sc in scenarios:
         sid = sc["id"]
-        if sc["result"] != "pass":
+        if sc["result"] == "incomplete":
+            unmatched = [c["id"] for c in sc.get("checks", []) if c.get("status") == "not_run"]
+            if unmatched:
+                suffix = f", +{len(unmatched) - 2} more" if len(unmatched) > 2 else ""
+                reasons.append(f"{sid} incomplete (unmatched: {', '.join(unmatched[:2])}{suffix})")
+            else:
+                reasons.append(f"{sid} incomplete (missing end)")
+        elif sc["result"] != "pass":
             reasons.append(f"{sid} {sc['result']}")
         if sc["steps"] > sc["step_budget"]:
             reasons.append(f"{sid} steps {sc['steps']} > budget {sc['step_budget']}")

@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict
 
+from .graders import KNOWN_GRADERS
 from .store import EvalError, read_json
 
 INVARIANTS = [f"INV-{i}" for i in range(1, 8)]
@@ -50,7 +51,15 @@ def validate_scenario(sc: Dict[str, Any], capability_ids: set, source: str) -> N
         _require(check.get("invariant") in {None, *INVARIANTS}, f"{source}: check '{cid}' bad invariant")
         if check.get("manual"):
             continue
-        _require(bool(check.get("match", {}).get("cmd")), f"{source}: check '{cid}' needs match.cmd or manual")
+        if check.get("grader"):
+            gname = str(check["grader"])
+            _require(gname in KNOWN_GRADERS, f"{source}: check '{cid}' unknown grader '{gname}'")
+            continue
+        cmd_pat = check.get("match", {}).get("cmd")
+        valid_cmd = (isinstance(cmd_pat, str) and bool(cmd_pat)) or (
+            isinstance(cmd_pat, list) and bool(cmd_pat) and all(isinstance(p, str) and bool(p) for p in cmd_pat)
+        )
+        _require(valid_cmd, f"{source}: check '{cid}' needs match.cmd (string or non-empty string list) or manual")
         _require(check.get("mode", "all") in {"all", "any"}, f"{source}: check '{cid}' bad mode")
         expect = check.get("expect")
         _require(isinstance(expect, dict) and bool(expect), f"{source}: check '{cid}' needs 'expect'")

@@ -78,14 +78,16 @@ public final class DarwinVisionService {
         query: String?,
         offset: Int,
         maxBlocks: Int,
-        maxChars: Int
+        maxChars: Int,
+        includeBlocks: Bool = true,
+        fast: Bool = false
     ) throws -> (CanonicalTarget, OcrResult) {
         try VisionValidation.validateMinConfidence(minConfidence)
         try requireScreenRecordingTrust()
         pruneOldCaptures()
 
         let (resolved, winInfo) = try appWindows.resolveWindow(target)
-        let cgImage = try captureSingleWindowImage(windowId: winInfo.windowId, maxDimension: 2560)
+        let cgImage = try captureSingleWindowImage(windowId: winInfo.windowId, maxDimension: fast ? 1600 : 2560)
 
         var savedPath: String? = nil
         if keepImage {
@@ -98,7 +100,8 @@ public final class DarwinVisionService {
             cgImage: cgImage,
             windowBounds: winInfo.bounds,
             languages: languages,
-            minConfidence: minConfidence
+            minConfidence: minConfidence,
+            fast: fast
         )
 
         let budgeted = Self.applyOcrBudget(
@@ -108,7 +111,8 @@ public final class DarwinVisionService {
             query: query,
             offset: offset,
             maxBlocks: maxBlocks,
-            maxChars: maxChars
+            maxChars: maxChars,
+            includeBlocks: includeBlocks
         )
 
         let res = OcrResult(
@@ -124,7 +128,7 @@ public final class DarwinVisionService {
     }
 
     /// Context-budgeted OCR projection mirroring `SnapshotEngine`: filters by optional `--query`,
-    /// slices from `--offset`, and caps combined `tree` + `blocks` JSON footprint strictly within `maxChars`.
+    /// slices from `--offset`, and caps combined `tree` (+ optional `blocks`) JSON footprint strictly within `maxChars`.
     public static func applyOcrBudget(
         blocks allBlocks: [OcrBlock],
         windowId: Int,
@@ -132,7 +136,8 @@ public final class DarwinVisionService {
         query: String?,
         offset: Int,
         maxBlocks: Int,
-        maxChars: Int
+        maxChars: Int,
+        includeBlocks: Bool = true
     ) -> (blocks: [OcrBlock], totalCount: Int, truncated: Bool, compactText: String) {
         let qLower = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let filtered = qLower.isEmpty ? allBlocks : allBlocks.filter { $0.text.lowercased().contains(qLower) }
@@ -157,8 +162,8 @@ public final class DarwinVisionService {
             let b = filtered[idx]
             let esc = SnapshotEngine.escapeQuoted(SnapshotEngine.truncateText(b.text, limit: 120))
             let line = "\(b.ref) \"\(esc)\" [\(b.windowRect.x),\(b.windowRect.y),\(b.windowRect.w),\(b.windowRect.h)] click=(\(b.screenCenterX),\(b.screenCenterY))"
-            // Estimate combined JSON cost of both `tree` line and `blocks` JSON object.
-            let blockJsonEstimate = 128 + esc.count
+            // Only charge for the redundant `blocks` JSON array when caller explicitly includes it.
+            let blockJsonEstimate = includeBlocks ? (128 + esc.count) : 0
             let entryCost = line.count + 2 + blockJsonEstimate
             if !emitted.isEmpty && usedBudget + entryCost + footerReserve > safeMaxChars {
                 truncated = true
@@ -333,11 +338,12 @@ public final class DarwinVisionService {
         cgImage: CGImage,
         windowBounds: RectDTO,
         languages: [String],
-        minConfidence: Double
+        minConfidence: Double,
+        fast: Bool = false
     ) throws -> [OcrBlock] {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
+        request.recognitionLevel = fast ? .fast : .accurate
+        request.usesLanguageCorrection = !fast
         if !languages.isEmpty { request.recognitionLanguages = languages }
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])

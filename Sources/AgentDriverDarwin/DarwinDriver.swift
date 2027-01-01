@@ -29,7 +29,7 @@ public final class DarwinDriver: PlatformDriver {
         let eventWaiter = DarwinEventWaiter()
         let inputService = DarwinInput(sessionGuard: sg, ax: axHelper)
         let appWindowService = DarwinAppWindowService(ax: axHelper, input: inputService)
-        let adapterRegistry = DarwinAdapterRegistry(ax: axHelper, appWindows: appWindowService, sessionGuard: sg)
+        let adapterRegistry = DarwinAdapterRegistry(ax: axHelper, appWindows: appWindowService, sessionGuard: sg, waiter: eventWaiter)
         let visionService = DarwinVisionService(appWindows: appWindowService)
 
         self.sessionGuard = sg
@@ -64,6 +64,7 @@ public final class DarwinDriver: PlatformDriver {
     }
     public func listWindows(target: TargetQuery?) throws -> [WindowInfo] { try appWindows.listWindows(target: target) }
     public func resolveWindow(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo) { try appWindows.resolveWindow(query) }
+    public func resolveWindowFast(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo) { try appWindows.resolveWindowFast(query) }
     public func windowOp(target: TargetQuery, op: String, rect: RectDTO?, force: Bool, guards: GuardContext) throws -> (result: [String: Any], invalidatedWindowId: Int?) {
         try appWindows.windowOp(target: target, op: op, rect: rect, force: force, guards: guards)
     }
@@ -87,6 +88,14 @@ public final class DarwinDriver: PlatformDriver {
         try input.performInput(target: target, op: op, params: params, guards: guards, cancelFlag: cancelFlag)
     }
     public func releaseAllHeld() { input.releaseAllHeld() }
+    public func heldInputs() -> [String] { input.heldInputs() }
+    public func releaseInputs(_ tokens: [String]) { input.releaseInputs(tokens) }
+    public func appWindowIds(pid: Int32) -> Set<Int>? { appWindows.appWindowIds(pid: pid) }
+    public func opensWindowsAsynchronously(_ target: CanonicalTarget) -> Bool {
+        DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: target.appPath, bundleId: target.bundleId)
+    }
+    public func frontmostPid() -> Int32? { ax.frontmostPid() }
+    public func activate(pid: Int32) { _ = ax.activateApp(pid: pid) }
 
     // MARK: - AdapterPort (Phase 2)
 
@@ -122,7 +131,59 @@ public final class DarwinDriver: PlatformDriver {
             query: query,
             offset: offset,
             maxBlocks: maxBlocks,
-            maxChars: maxChars
+            maxChars: maxChars,
+            includeBlocks: true
+        )
+    }
+
+    public func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int,
+        includeBlocks: Bool
+    ) throws -> (CanonicalTarget, OcrResult) {
+        try vision.ocrWindow(
+            target: target,
+            languages: languages,
+            keepImage: keepImage,
+            minConfidence: minConfidence,
+            query: query,
+            offset: offset,
+            maxBlocks: maxBlocks,
+            maxChars: maxChars,
+            includeBlocks: includeBlocks,
+            fast: false
+        )
+    }
+
+    public func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int,
+        includeBlocks: Bool,
+        fast: Bool
+    ) throws -> (CanonicalTarget, OcrResult) {
+        try vision.ocrWindow(
+            target: target,
+            languages: languages,
+            keepImage: keepImage,
+            minConfidence: minConfidence,
+            query: query,
+            offset: offset,
+            maxBlocks: maxBlocks,
+            maxChars: maxChars,
+            includeBlocks: includeBlocks,
+            fast: fast
         )
     }
 
@@ -131,8 +192,19 @@ public final class DarwinDriver: PlatformDriver {
     public func exportSelfEnabledA11yPids() -> [Int32] { ax.exportSelfEnabledPids() }
     public func importSelfEnabledA11yPids(_ pids: [Int32]) { ax.importSelfEnabledPids(pids) }
     public func restoreSelfEnabledA11y(reason: String) { ax.restoreSelfEnabledA11y(reason: reason) }
-    public func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession? { waiter.beginPostActionSettle(target: target) }
-    public func waitPostActionSettle(target: CanonicalTarget, settleMs: Int) { waiter.waitPostActionSettle(target: target, settleMs: settleMs) }
+    public func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession? {
+        let extra = ax.focusedHelperPid(for: target.pid).map { [$0] } ?? []
+        let session = waiter.beginPostActionSettle(target: target, additionalPids: extra)
+        // Native AppKit applies AX-triggered changes synchronously before returning, so silence means nothing changed.
+        if extra.isEmpty && !DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: target.appPath, bundleId: target.bundleId) {
+            (session as? DarwinSettleSession)?.noEventExitMs = 20
+        }
+        return session
+    }
+    public func waitPostActionSettle(target: CanonicalTarget, settleMs: Int) {
+        let extra = ax.focusedHelperPid(for: target.pid).map { [$0] } ?? []
+        waiter.waitPostActionSettle(target: target, settleMs: settleMs, additionalPids: extra)
+    }
 
     public func captureRawTree(
         target: TargetQuery,
@@ -144,11 +216,68 @@ public final class DarwinDriver: PlatformDriver {
         includeBounds: Bool,
         keepA11y: Bool
     ) throws -> RawTreeCapture {
+        try captureRawTree(
+            target: target,
+            scope: scope,
+            scopeHandle: scopeHandle,
+            offset: offset,
+            visitBudget: visitBudget,
+            maxDepth: maxDepth,
+            includeBounds: includeBounds,
+            keepA11y: keepA11y,
+            bypassPagination: false
+        )
+    }
+
+    public func captureRawTree(
+        target: TargetQuery,
+        scope: String,
+        scopeHandle: AnyObject?,
+        offset: Int,
+        visitBudget: Int,
+        maxDepth: Int,
+        includeBounds: Bool,
+        keepA11y: Bool,
+        bypassPagination: Bool
+    ) throws -> RawTreeCapture {
         try requireAxTrust()
         let (resolved, winInfo) = try appWindows.resolveWindow(target)
+        return try captureRawTree(
+            resolved: resolved,
+            windowInfo: winInfo,
+            scope: scope,
+            scopeHandle: scopeHandle,
+            offset: offset,
+            visitBudget: visitBudget,
+            maxDepth: maxDepth,
+            includeBounds: includeBounds,
+            keepA11y: keepA11y,
+            bypassPagination: bypassPagination,
+            roleFilter: nil,
+            queryFilter: nil
+        )
+    }
+
+    public func captureRawTree(
+        resolved: CanonicalTarget,
+        windowInfo winInfo: WindowInfo,
+        scope: String,
+        scopeHandle: AnyObject?,
+        offset: Int,
+        visitBudget: Int,
+        maxDepth: Int,
+        includeBounds: Bool,
+        keepA11y: Bool,
+        bypassPagination: Bool,
+        roleFilter: Set<String>?,
+        queryFilter: String?
+    ) throws -> RawTreeCapture {
+        try requireAxTrust()
         let appEl = AXUIElementCreateApplication(resolved.pid)
         AXUIElementSetMessagingTimeout(appEl, 1.0)
-        ax.ensureEnhancedA11yIfNeeded(
+        let hydration = waiter.beginHydrationWait(pid: resolved.pid)
+        defer { hydration?.finish() }
+        let newlyFlippedA11y = ax.ensureEnhancedA11yIfNeeded(
             pid: resolved.pid,
             appEl: appEl,
             bundleId: resolved.bundleId,
@@ -172,29 +301,44 @@ public final class DarwinDriver: PlatformDriver {
             } else {
                 throw DriverError(.targetNotFound, "No focused element or window found.")
             }
+        } else if scope == "sheet" {
+            guard let win = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else {
+                throw DriverError(.targetNotFound, "Window \(winInfo.windowId) is no longer accessible.")
+            }
+            guard let sheetEl = ax.attachedSheetElements(of: win).first else {
+                throw DriverError(.targetNotFound, "No attached modal sheet or dialog found on window \(winInfo.windowId).")
+            }
+            rootEl = sheetEl
         } else if scope == "web" || scope == "web_auto" {
             guard let win = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else {
                 throw DriverError(.targetNotFound, "Window \(winInfo.windowId) is no longer accessible.")
             }
-            // In automatic post-action diff mode (`web_auto`), widen to the full window when an attached
-            // modal sheet (e.g. NSOpenPanel / confirmation dialog) appears so sheet controls are immediately visible.
-            if scope == "web_auto" && ax.hasAttachedSheetOrDialog(win) {
-                rootEl = win
+            // In automatic post-action diff mode (`web_auto`), scope strictly to an attached modal sheet
+            // (e.g. NSOpenPanel) instead of dumping the full browser chrome + background page (saves ~85% tokens).
+            if scope == "web_auto", let sheetEl = ax.attachedSheetElements(of: win).first {
+                rootEl = sheetEl
             } else if let wa = ax.findActiveWebArea(in: win) {
                 rootEl = wa
             } else if scope == "web_auto" {
                 rootEl = win
             } else {
                 var warmed: AXUIElement? = nil
-                let warmupDeadline = Date().addingTimeInterval(2.0)
+                _ = ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y)
+                let warmupStart = Date()
+                let warmupDeadline = warmupStart.addingTimeInterval(2.5)
+                var retriedEnable = false
                 while Date() < warmupDeadline && warmed == nil {
-                    _ = ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y)
+                    _ = hydration?.waitForNextEvent(timeoutMs: 120)
+                    if hydration == nil { Thread.sleep(forTimeInterval: 0.1) }
+                    if !retriedEnable && Date().timeIntervalSince(warmupStart) >= 1.0 {
+                        retriedEnable = true
+                        _ = ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y)
+                    }
                     if let refreshedWin = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId),
                        let wa = ax.findActiveWebArea(in: refreshedWin) {
                         warmed = wa
                         break
                     }
-                    Thread.sleep(forTimeInterval: 0.1)
                 }
                 guard let foundWeb = warmed else {
                     throw DriverError(
@@ -206,10 +350,18 @@ public final class DarwinDriver: PlatformDriver {
                 rootEl = foundWeb
             }
         } else {
-            guard let win = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else {
+            if let win = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
+                rootEl = win
+            } else if appWindows.isWindowPresent(pid: resolved.pid, windowId: winInfo.windowId) {
+                // Brief retry on transient focus-deactivation race (e.g. immediately after paste restores prior app).
+                Thread.sleep(forTimeInterval: 0.025)
+                guard let win = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else {
+                    throw DriverError(.targetNotFound, "Window \(winInfo.windowId) is no longer accessible.")
+                }
+                rootEl = win
+            } else {
                 throw DriverError(.targetNotFound, "Window \(winInfo.windowId) is no longer accessible.")
             }
-            rootEl = win
         }
 
         let axTitle = ax.stringAttr(rootEl, kAXTitleAttribute) ?? ""
@@ -217,6 +369,7 @@ public final class DarwinDriver: PlatformDriver {
             ? CanonicalTarget(bundleId: resolved.bundleId, name: resolved.name, appPath: resolved.appPath, pid: resolved.pid, windowId: resolved.windowId, windowTitle: axTitle)
             : resolved
 
+        let effectiveRoleFilter = (roleFilter?.isEmpty == false) ? roleFilter : nil
         var capture = ax.captureSemanticTree(
             rootEl: rootEl,
             target: effectiveTarget,
@@ -224,28 +377,62 @@ public final class DarwinDriver: PlatformDriver {
             offset: offset,
             visitBudget: visitBudget,
             maxDepth: maxDepth,
-            includeBounds: includeBounds
+            includeBounds: includeBounds,
+            bypassPagination: bypassPagination,
+            roleFilter: effectiveRoleFilter
         )
-        // Generic lazy Electron/Chromium/CEF/Aperitif fallback: if initial full-window capture looks AX-blind,
-        // enable AXManualAccessibility/AXEnhancedUserInterface and adaptively wait up to 600ms for tree rebuild.
-        if scope == "window", scopeHandle == nil, DarwinAXHelpers.isLikelyAxBlind(capture) {
-            let flipped = ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y)
+        // Event-driven Electron/Chromium/CEF cold hydration: wake as soon as AXChildrenChanged/AXLayoutChanged fires,
+        // exiting immediately once the renderer attaches its semantic tree.
+        // Never spin on a dying/closing native AppKit window (e.g. right after pressing Delete in TextEdit).
+        if scope == "window", scopeHandle == nil, effectiveRoleFilter == nil, DarwinAXHelpers.isLikelyAxBlind(capture) {
             let isChromium = DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: resolved.appPath, bundleId: resolved.bundleId)
-            if flipped || isChromium {
-                let warmupDeadline = Date().addingTimeInterval(0.6)
+            if isChromium {
+                _ = newlyFlippedA11y || ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y)
+                let warmupStart = Date()
+                let warmupDeadline = warmupStart.addingTimeInterval(3.2)
+                var retriedEnable = false
                 while Date() < warmupDeadline && DarwinAXHelpers.isLikelyAxBlind(capture) {
-                    Thread.sleep(forTimeInterval: 0.1)
-                    guard let refreshedWin = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else { break }
-                    capture = ax.captureSemanticTree(
+                    if let h = hydration {
+                        _ = h.waitForNextEvent(timeoutMs: 80)
+                    } else {
+                        Thread.sleep(forTimeInterval: 0.06)
+                    }
+                    if !retriedEnable && Date().timeIntervalSince(warmupStart) >= 1.0 {
+                        retriedEnable = true
+                        _ = ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: keepA11y)
+                    }
+                    guard let refreshedWin = appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) else {
+                        throw DriverError(.targetNotFound, "Window \(winInfo.windowId) closed during capture.")
+                    }
+                    // Lightweight 32-node probe during warmup; only do full budgeted capture once hydrated.
+                    let probe = ax.captureSemanticTree(
                         rootEl: refreshedWin,
                         target: effectiveTarget,
                         windowState: winInfo.state,
-                        offset: offset,
-                        visitBudget: visitBudget,
-                        maxDepth: maxDepth,
-                        includeBounds: includeBounds
+                        offset: 0,
+                        visitBudget: 32,
+                        maxDepth: 10,
+                        includeBounds: false,
+                        bypassPagination: false,
+                        roleFilter: nil
                     )
+                    if !DarwinAXHelpers.isLikelyAxBlind(probe) {
+                        capture = ax.captureSemanticTree(
+                            rootEl: refreshedWin,
+                            target: effectiveTarget,
+                            windowState: winInfo.state,
+                            offset: offset,
+                            visitBudget: visitBudget,
+                            maxDepth: maxDepth,
+                            includeBounds: includeBounds,
+                            bypassPagination: bypassPagination,
+                            roleFilter: effectiveRoleFilter
+                        )
+                        break
+                    }
                 }
+            } else if capture.visitedNodes <= 1, !appWindows.isWindowPresent(pid: resolved.pid, windowId: winInfo.windowId) {
+                throw DriverError(.targetNotFound, "Window \(winInfo.windowId) is closed.")
             }
         }
         return capture
@@ -264,8 +451,8 @@ public final class DarwinDriver: PlatformDriver {
         let el = handle as! AXUIElement
         AXUIElementSetMessagingTimeout(el, 1.0)
 
-        // Kernel hardening: verify both handle liveness AND live role identity to prevent recycled-handle mis-clicks
-        guard let liveRole = ax.liveShortRole(of: el) else {
+        // Kernel hardening: verify handle liveness, role AND label in ONE batched Mach IPC to prevent recycled-handle mis-clicks.
+        guard let (liveRole, liveLabel) = ax.liveRoleAndLabel(of: el) else {
             throw DriverError(.staleRef, "Target element is no longer valid in the Accessibility tree.")
         }
         if !expectedRole.isEmpty && liveRole != expectedRole {
@@ -274,6 +461,20 @@ public final class DarwinDriver: PlatformDriver {
                 "Target element role changed from '\(expectedRole)' to '\(liveRole)'; refusing stale action.",
                 hint: "Capture a fresh snapshot and retry with updated @eN ref."
             )
+        }
+        // Skip strict label checks for value/placeholder-bearing inputs (tf/ta/combo/pop) whose title changes naturally;
+        // enforce strict label checks on clickable controls while ignoring live Chrome memory suffixes.
+        let valueBearingRoles: Set<String> = ["tf", "ta", "combo", "pop", "slider"]
+        if !valueBearingRoles.contains(liveRole) {
+            let normLive = DarwinAXHelpers.normalizedActionLabel(liveLabel)
+            let normExpected = DarwinAXHelpers.normalizedActionLabel(expectedLabel)
+            if normLive != normExpected {
+                throw DriverError(
+                    .staleRef,
+                    "Target element label changed from '\(expectedLabel)' to '\(liveLabel)'; refusing stale action.",
+                    hint: "Retry with a fresh snapshot. For labels that change continuously, use 'act --match' with \"contains\":true."
+                )
+            }
         }
 
         switch op {
@@ -360,9 +561,23 @@ public final class DarwinDriver: PlatformDriver {
         try requireAxTrust()
         let el = handle as! AXUIElement
         AXUIElementSetMessagingTimeout(el, 1.0)
-        guard let liveRole = ax.liveShortRole(of: el) else {
+        // Single batched Mach IPC instead of 10 sequential attribute reads (~8x faster).
+        let attrs = ax.batchAttrs(of: el, names: [
+            kAXRoleAttribute,
+            kAXSubroleAttribute,
+            kAXTitleAttribute,
+            kAXDescriptionAttribute,
+            kAXValueAttribute,
+            kAXEnabledAttribute,
+            kAXFocusedAttribute,
+            kAXPositionAttribute,
+            kAXSizeAttribute
+        ])
+        guard let axRole = attrs[kAXRoleAttribute] as? String else {
             throw DriverError(.staleRef, "Target element is no longer valid in the Accessibility tree.")
         }
+        let subrole = (attrs[kAXSubroleAttribute] as? String) ?? ""
+        let liveRole = ax.mapRole(axRole: axRole, subrole: subrole)
         if !expectedRole.isEmpty && liveRole != expectedRole {
             throw DriverError(
                 .staleRef,
@@ -370,12 +585,17 @@ public final class DarwinDriver: PlatformDriver {
                 hint: "Capture a fresh snapshot and retry with updated @eN ref."
             )
         }
-        let axRole = ax.stringAttr(el, kAXRoleAttribute) ?? "AXUnknown"
-        let subrole = ax.stringAttr(el, kAXSubroleAttribute) ?? ""
         let isSecure = (subrole == "AXSecureTextField" || axRole == "AXSecureTextField")
-        let title = DarwinAXHelpers.cleanLabel(ax.stringAttr(el, kAXTitleAttribute))
-        let desc = DarwinAXHelpers.cleanLabel(ax.stringAttr(el, kAXDescriptionAttribute))
-        let value: String = isSecure ? "[REDACTED]" : (ax.stringAttr(el, kAXValueAttribute) ?? "")
+        let title = DarwinAXHelpers.cleanLabel(attrs[kAXTitleAttribute] as? String)
+        let desc = DarwinAXHelpers.cleanLabel(attrs[kAXDescriptionAttribute] as? String)
+        let rawVal: String = {
+            if let s = attrs[kAXValueAttribute] as? String { return s }
+            if let n = attrs[kAXValueAttribute] as? NSNumber { return n.stringValue }
+            return ""
+        }()
+        let value: String = isSecure ? "[REDACTED]" : rawVal
+        let enabled = (attrs[kAXEnabledAttribute] as? Bool) ?? (attrs[kAXEnabledAttribute] as? NSNumber)?.boolValue ?? true
+        let focused = (attrs[kAXFocusedAttribute] as? Bool) ?? (attrs[kAXFocusedAttribute] as? NSNumber)?.boolValue ?? false
         var out: [String: Any] = [
             "role": liveRole,
             "ax_role": axRole,
@@ -384,11 +604,19 @@ public final class DarwinDriver: PlatformDriver {
             "value": value,
             "value_length": isSecure ? 0 : value.count,
             "redacted": isSecure,
-            "enabled": ax.boolAttr(el, kAXEnabledAttribute) ?? true,
-            "focused": ax.boolAttr(el, kAXFocusedAttribute) ?? false
+            "enabled": enabled,
+            "focused": focused
         ]
-        if let rect = ax.frame(of: el) {
-            out["bounds"] = rect.toDict()
+        if let posRef = attrs[kAXPositionAttribute],
+           let szRef = attrs[kAXSizeAttribute],
+           CFGetTypeID(posRef) == AXValueGetTypeID(),
+           CFGetTypeID(szRef) == AXValueGetTypeID() {
+            var pt = CGPoint.zero
+            var sz = CGSize.zero
+            if AXValueGetValue(posRef as! AXValue, .cgPoint, &pt),
+               AXValueGetValue(szRef as! AXValue, .cgSize, &sz) {
+                out["bounds"] = RectDTO(x: Int(pt.x.rounded()), y: Int(pt.y.rounded()), w: Int(sz.width.rounded()), h: Int(sz.height.rounded())).toDict()
+            }
         }
         return out
     }
@@ -464,6 +692,30 @@ public final class DarwinDriver: PlatformDriver {
         keepA11y: Bool,
         cancelFlag: () -> Bool
     ) throws -> WaitResult {
+        try waitForEvent(
+            target: target,
+            until: until,
+            timeoutMs: timeoutMs,
+            stallMs: stallMs,
+            idleMs: nil,
+            watchFile: watchFile,
+            textNeedle: textNeedle,
+            keepA11y: keepA11y,
+            cancelFlag: cancelFlag
+        )
+    }
+
+    public func waitForEvent(
+        target: CanonicalTarget,
+        until: String,
+        timeoutMs: Int,
+        stallMs: Int,
+        idleMs: Int?,
+        watchFile: String?,
+        textNeedle: String?,
+        keepA11y: Bool,
+        cancelFlag: () -> Bool
+    ) throws -> WaitResult {
         if target.pid > 0 && AXIsProcessTrusted() {
             let appEl = AXUIElementCreateApplication(target.pid)
             AXUIElementSetMessagingTimeout(appEl, 1.0)
@@ -480,6 +732,7 @@ public final class DarwinDriver: PlatformDriver {
             until: until,
             timeoutMs: timeoutMs,
             stallMs: stallMs,
+            idleMs: idleMs,
             watchFile: watchFile,
             textNeedle: textNeedle,
             textCheck: { [self] in

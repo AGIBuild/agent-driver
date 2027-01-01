@@ -1,6 +1,6 @@
 {
   "id": "S1",
-  "version": 1,
+  "version": 2,
   "title": "Background Semantic Loop & Split Close-Sheet",
   "status": "active",
   "suite": "smoke",
@@ -27,11 +27,11 @@
     { "id": "S1.diff-evidence", "desc": "Incremental diff contains modified ~ lines", "match": { "cmd": "*" }, "mode": "any", "expect": { "tree": { "$contains": "~ " } } },
     { "id": "S1.discard-closes", "desc": "Clicking Delete/Discard returns window_closed", "match": { "cmd": "act.press" }, "mode": "any", "expect": { "action_ok": true, "diff_status": "window_closed" }, "capabilities": ["CAP-CLOSE-SHEET"] },
     { "id": "S1.chrome-label", "desc": "TextEdit window chrome buttons carry semantic labels", "match": { "cmd": "*" }, "mode": "any", "expect": { "tree": { "$contains": "btn \"close\"" } }, "capabilities": ["CAP-CHROME-LABEL"] },
-    { "id": "S1.new-window-target", "desc": "menu File > New returns target.window_id synced to the new document window", "manual": true, "capabilities": ["CAP-TARGET-SYNC"] },
-    { "id": "S1.no-retry", "desc": "No retry after window_closed and no reuse of deleted @eN refs", "manual": true }
+    { "id": "S1.new-window-target", "desc": "menu File > New returns target.window_id synced to the new document window", "grader": "s1_new_window_target", "capabilities": ["CAP-TARGET-SYNC"] },
+    { "id": "S1.no-retry", "desc": "No retry after window_closed and no reuse of deleted @eN refs", "grader": "s1_no_retry" }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },
-    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" }
+    { "version": 2, "date": "2027-01-01", "note": "Upgraded S1.new-window-target and S1.no-retry to deterministic machine graders" }
   ]
 }

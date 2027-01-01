@@ -13,12 +13,14 @@ public final class DarwinAdapterRegistry {
     private let ax: DarwinAXHelpers
     private let appWindows: DarwinAppWindowService
     private let sessionGuard: DarwinSessionGuard
+    private let waiter: DarwinEventWaiter
     private var entries: [String: Entry] = [:]
 
-    public init(ax: DarwinAXHelpers, appWindows: DarwinAppWindowService, sessionGuard: DarwinSessionGuard) {
+    public init(ax: DarwinAXHelpers, appWindows: DarwinAppWindowService, sessionGuard: DarwinSessionGuard, waiter: DarwinEventWaiter = DarwinEventWaiter()) {
         self.ax = ax
         self.appWindows = appWindows
         self.sessionGuard = sessionGuard
+        self.waiter = waiter
         registerBuiltInAdapters()
     }
 
@@ -107,6 +109,8 @@ public final class DarwinAdapterRegistry {
             let (resolved, winInfo) = try self.appWindows.resolveWindow(tq)
             let appEl = AXUIElementCreateApplication(resolved.pid)
             AXUIElementSetMessagingTimeout(appEl, 1.0)
+            let hydration = self.waiter.beginHydrationWait(pid: resolved.pid)
+            defer { hydration?.finish() }
             self.ax.ensureEnhancedA11yIfNeeded(
                 pid: resolved.pid,
                 appEl: appEl,
@@ -122,7 +126,7 @@ public final class DarwinAdapterRegistry {
             if let axWin = self.appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
                 var raw = self.ax.captureSemanticTree(
                     rootEl: axWin, target: resolved, windowState: winInfo.state, offset: 0,
-                    visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
+                    visitBudget: sampleBudget, maxDepth: 24, includeBounds: false
                 )
                 if DarwinAXHelpers.isLikelyAxBlind(raw) {
                     _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
@@ -132,7 +136,11 @@ public final class DarwinAdapterRegistry {
                     let warmupDeadline = warmupStart.addingTimeInterval(warmupSec)
                     var retriedEnable = false
                     while Date() < warmupDeadline && DarwinAXHelpers.isLikelyAxBlind(raw) {
-                        Thread.sleep(forTimeInterval: 0.15)
+                        if let h = hydration {
+                            _ = h.waitForNextEvent(timeoutMs: 120)
+                        } else {
+                            Thread.sleep(forTimeInterval: 0.15)
+                        }
                         if !retriedEnable && Date().timeIntervalSince(warmupStart) >= 1.2 {
                             retriedEnable = true
                             _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
@@ -140,7 +148,7 @@ public final class DarwinAdapterRegistry {
                         if let refreshedWin = self.appWindows.findAxWindow(pid: resolved.pid, windowId: winInfo.windowId) {
                             raw = self.ax.captureSemanticTree(
                                 rootEl: refreshedWin, target: resolved, windowState: winInfo.state, offset: 0,
-                                visitBudget: sampleBudget, maxDepth: 8, includeBounds: false
+                                visitBudget: sampleBudget, maxDepth: 24, includeBounds: false
                             )
                         }
                     }
@@ -178,6 +186,8 @@ public final class DarwinAdapterRegistry {
             let (resolved, winInfo) = try self.appWindows.resolveWindow(tq)
             let appEl = AXUIElementCreateApplication(resolved.pid)
             AXUIElementSetMessagingTimeout(appEl, 1.0)
+            let hydration = self.waiter.beginHydrationWait(pid: resolved.pid)
+            defer { hydration?.finish() }
             self.ax.ensureEnhancedA11yIfNeeded(
                 pid: resolved.pid,
                 appEl: appEl,
@@ -210,7 +220,7 @@ public final class DarwinAdapterRegistry {
                     let isBrowser = DarwinAXHelpers.isLikelyChromiumOrElectron(appPath: resolved.appPath, bundleId: resolved.bundleId)
                         || lowerBid.contains("safari")
                         || lowerBid.contains("firefox")
-                    // Enable accessibility once upfront, then poll with early exit as soon as the renderer attaches AXWebArea.
+                    // Enable accessibility once upfront, then wake via AXObserver as soon as the renderer attaches AXWebArea.
                     _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
                     let waitSec = isBrowser ? 4.0 : 0.8
                     let waitStart = Date()
@@ -228,7 +238,11 @@ public final class DarwinAdapterRegistry {
                             retriedEnable = true
                             _ = self.ax.enableEnhancedA11y(pid: resolved.pid, appEl: appEl, keepA11y: guards.keepA11y)
                         }
-                        Thread.sleep(forTimeInterval: 0.15)
+                        if let h = hydration {
+                            _ = h.waitForNextEvent(timeoutMs: 120)
+                        } else {
+                            Thread.sleep(forTimeInterval: 0.15)
+                        }
                     }
                 }
 

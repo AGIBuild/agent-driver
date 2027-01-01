@@ -6,7 +6,27 @@ import Foundation
 
 /// Darwin session, TCC, screen-lock, Human-Idle, and kernel-backed Self-Control Guard (v1.3 §4.5).
 public final class DarwinSessionGuard {
+    private let tccLock = NSLock()
+    private var postEventTrustedUntil: Date = .distantPast
+
     public init() {}
+
+    /// Fast hot-path PostEvent check: caches positive trust for 5s (never caches `false`, so newly granted
+    /// permissions take effect immediately; `permissionStatus()` / `doctor` always probe `tccd` live).
+    public func hasPostEventAccessCached() -> Bool {
+        let now = Date()
+        tccLock.lock()
+        let cached = now < postEventTrustedUntil
+        tccLock.unlock()
+        if cached { return true }
+        let ok = CGPreflightPostEventAccess()
+        if ok {
+            tccLock.lock()
+            postEventTrustedUntil = now.addingTimeInterval(5.0)
+            tccLock.unlock()
+        }
+        return ok
+    }
 
     public func permissionStatus() -> PermissionStatus {
         PermissionStatus(

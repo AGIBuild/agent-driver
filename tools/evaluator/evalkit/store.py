@@ -8,7 +8,15 @@ from typing import Any, Dict, List
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_EVAL_DIR = REPO_ROOT / "docs" / "eval"
+DEFAULT_SCRATCH_DIR = Path(tempfile.gettempdir()) / "agent-driver-eval-scratch"
 MAX_FILE_BYTES = 5 * 1024 * 1024
+
+
+def scratch_runs_dir() -> Path:
+    """Ephemeral scratch run storage outside the git repository."""
+    override = os.environ.get("AGENT_DRIVER_EVAL_SCRATCH_DIR")
+    base = Path(override) if override else DEFAULT_SCRATCH_DIR
+    return base / "runs"
 
 
 class EvalError(Exception):

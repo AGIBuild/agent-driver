@@ -37,23 +37,85 @@ public struct SnapshotOutput {
     }
 }
 
+struct RevisionRecord {
+    let scope: String
+    let order: [String]
+    let rendered: [String: String]
+    let compare: [String: String]
+    let textOrder: [String]
+    let textRendered: [String: String]
+    let textCompare: [String: String]
+    /// Every printed line key (refs and text) in display order, for reorder detection.
+    let lineOrder: [String]
+}
+
+/// Hashable wrapper over a platform element so equal `AXUIElement`s compare equal across captures.
+struct ElementIdentity: Hashable {
+    let element: AnyObject
+
+    static func == (lhs: ElementIdentity, rhs: ElementIdentity) -> Bool {
+        CFEqual(lhs.element as CFTypeRef, rhs.element as CFTypeRef)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(CFHash(element as CFTypeRef))
+    }
+}
+
 final class WindowRevisionState {
+    static let maxHistory = 4
     var currentRev: Int = 0
     var activeScope: String = "window"
     var nextId: Int = 1
     var entriesByRef: [String: RefEntry] = [:]
     var refByIdentityKey: [String: String] = [:]
+    var nextTextId: Int = 1
+    var textIdByElement: [ElementIdentity: Int] = [:]
     var lastFullOrder: [String] = []
     var lastRenderedByRef: [String: String] = [:]
-    var lastStatusOrder: [String] = []
-    var lastStatusByKey: [String: String] = [:]
+    var lastCompareByRef: [String: String] = [:]
+    var lastTextOrder: [String] = []
+    var lastTextByKey: [String: String] = [:]
+    var lastTextCompareByKey: [String: String] = [:]
+    var lastLineOrder: [String] = []
+    var history: [Int: RevisionRecord] = [:]
+
+    func recordHistory(rev: Int, record: RevisionRecord) {
+        history[rev] = record
+        if history.count > Self.maxHistory {
+            let sortedRevs = history.keys.sorted()
+            for oldRev in sortedRevs.prefix(history.count - Self.maxHistory) {
+                history.removeValue(forKey: oldRev)
+            }
+        }
+    }
 }
 
 public final class SnapshotEngine {
     private let lock = NSLock()
     private var windows: [String: WindowRevisionState] = [:]
+    /// Revision numbers are engine-global so a `(rev, ref)` pair is never issued twice.
+    private var lastRevision: Int
+    private var reservedCeiling: Int
+    private let reserveBlock: Int
+    private let persistCeiling: ((Int) -> Void)?
 
-    public init() {}
+    public init(revisionFloor: Int = 0, reserveBlock: Int = 100, persistCeiling: ((Int) -> Void)? = nil) {
+        self.lastRevision = revisionFloor
+        self.reservedCeiling = revisionFloor
+        self.reserveBlock = max(1, reserveBlock)
+        self.persistCeiling = persistCeiling
+    }
+
+    /// Caller must hold `lock`. The new ceiling is persisted before the revision is handed out.
+    private func issueRevisionLocked() -> Int {
+        lastRevision += 1
+        if lastRevision > reservedCeiling {
+            reservedCeiling = lastRevision + reserveBlock - 1
+            persistCeiling?(reservedCeiling)
+        }
+        return lastRevision
+    }
 
     private func windowKey(pid: Int32, windowId: Int) -> String {
         "\(pid):\(windowId)"
@@ -63,14 +125,19 @@ public final class SnapshotEngine {
         lock.lock()
         defer { lock.unlock() }
         if let st = windows[windowKey(pid: pid, windowId: windowId)] {
-            st.currentRev += 1
+            st.currentRev = issueRevisionLocked()
             st.activeScope = "window"
             st.entriesByRef.removeAll()
             st.refByIdentityKey.removeAll()
+            st.textIdByElement.removeAll()
             st.lastFullOrder.removeAll()
             st.lastRenderedByRef.removeAll()
-            st.lastStatusOrder.removeAll()
-            st.lastStatusByKey.removeAll()
+            st.lastCompareByRef.removeAll()
+            st.lastTextOrder.removeAll()
+            st.lastTextByKey.removeAll()
+            st.lastTextCompareByKey.removeAll()
+            st.lastLineOrder.removeAll()
+            st.history.removeAll()
         }
     }
 
@@ -158,6 +225,7 @@ public final class SnapshotEngine {
         scoped: Bool,
         scope: String = "window",
         query: String?,
+        roles: Set<String>? = nil,
         maxNodes: Int,
         maxChars: Int,
         maxValChars: Int,
@@ -175,27 +243,51 @@ public final class SnapshotEngine {
         }()
 
         let prevRev = st.currentRev
-        let prevScope = st.activeScope
-        let prevRendered = st.lastRenderedByRef
-        let prevOrder = st.lastFullOrder
-        let prevStatusOrder = st.lastStatusOrder
-        let prevStatusByKey = st.lastStatusByKey
+        let prevHistory = st.history
+        let fallbackPrevRecord = RevisionRecord(
+            scope: st.activeScope,
+            order: st.lastFullOrder,
+            rendered: st.lastRenderedByRef,
+            compare: st.lastCompareByRef,
+            textOrder: st.lastTextOrder,
+            textRendered: st.lastTextByKey,
+            textCompare: st.lastTextCompareByKey,
+            lineOrder: st.lastLineOrder
+        )
 
         let qLower = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hasQuery = !(qLower ?? "").isEmpty
+        let normRoles: Set<String> = Set((roles ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+        let hasRoles = !normRoles.isEmpty
+        let hasFilter = hasQuery || hasRoles
         let isPartialScope = scoped && scope != "web"
-        let preserveExistingRefs = isPartialScope || (scope != "window") || hasQuery
+        let preserveExistingRefs = isPartialScope || (scope != "window") || hasFilter
 
-        let nextRev = prevRev + 1
+        var presentElements = Set<ElementIdentity>()
+        func collectElements(_ node: SemanticNode) {
+            if let h = node.platformHandle { presentElements.insert(ElementIdentity(element: h)) }
+            node.children.forEach(collectElements)
+        }
+        collectElements(capture.root)
+        var refByElement: [ElementIdentity: String] = [:]
+        for (ref, entry) in st.entriesByRef {
+            if let h = entry.handle { refByElement[ElementIdentity(element: h)] = ref }
+        }
+
+        let nextRev = issueRevisionLocked()
         var newEntries: [String: RefEntry] = preserveExistingRefs ? st.entriesByRef : [:]
         var newIdentityMap: [String: String] = preserveExistingRefs ? st.refByIdentityKey : [:]
+        var newTextIds: [ElementIdentity: Int] = preserveExistingRefs ? st.textIdByElement : [:]
         var seenIdentityCounts: [String: Int] = [:]
         var usedRefsThisPass: Set<String> = []
         var emittedOrder: [String] = []
         var emittedRendered: [String: String] = [:]
-        var emittedStatusOrder: [String] = []
-        var emittedStatusByKey: [String: String] = [:]
-        var seenStatusCounts: [String: Int] = [:]
+        var emittedCompare: [String: String] = [:]
+        var emittedTextOrder: [String] = []
+        var emittedTextByKey: [String: String] = [:]
+        var emittedTextCompare: [String: String] = [:]
+        var emittedLineOrder: [String] = []
+        var seenTextCounts: [String: Int] = [:]
         var lines: [String] = []
         var emittedCount = 0
         var charCount = 0
@@ -205,17 +297,49 @@ public final class SnapshotEngine {
         let headerTitle = Self.escapeQuoted(Self.truncateText(capture.target.windowTitle ?? "", limit: 120))
         let header = "# win:\(wid) app:\(capture.target.bundleId) title:\"\(headerTitle)\" rev:\(nextRev) state:\(capture.windowState)"
         lines.append(header)
-        charCount += header.count + 1
-        let contentBudget = max(charCount, maxChars - footer.count - 1)
+        charCount += Self.encodedCost(header) + 2
+        let contentBudget = max(charCount, maxChars - Self.encodedCost(footer) - 2)
+
+        /// A ref follows its element first; the structural key is only a fallback, and never takes
+        /// over a ref whose previous element is still on screen.
+        func reusableRef(for node: SemanticNode, idKey: String) -> String? {
+            if let h = node.platformHandle, let ref = refByElement[ElementIdentity(element: h)],
+               !usedRefsThisPass.contains(ref), st.entriesByRef[ref]?.shortRole == node.shortRole {
+                return ref
+            }
+            guard let ref = st.refByIdentityKey[idKey], !usedRefsThisPass.contains(ref) else { return nil }
+            if node.platformHandle != nil, let old = st.entriesByRef[ref]?.handle,
+               presentElements.contains(ElementIdentity(element: old)) {
+                return nil
+            }
+            return ref
+        }
 
         func previewOrAllocateIdentity(for node: SemanticNode) -> (idKey: String, ref: String, isFresh: Bool) {
             let baseKey = "\(node.stableKey)|\(node.shortRole)|\(node.label)"
             let occ = seenIdentityCounts[baseKey, default: 0]
             let idKey = (occ == 0) ? baseKey : "\(baseKey)#\(occ)"
-            if let existing = st.refByIdentityKey[idKey], !usedRefsThisPass.contains(existing) {
+            if let existing = reusableRef(for: node, idKey: idKey) {
                 return (idKey, existing, false)
             }
             return (idKey, "@e\(st.nextId)", true)
+        }
+
+        func textLineKey(for node: SemanticNode) -> String {
+            if let h = node.platformHandle {
+                let identity = ElementIdentity(element: h)
+                let id = newTextIds[identity] ?? st.textIdByElement[identity] ?? {
+                    defer { st.nextTextId += 1 }
+                    return st.nextTextId
+                }()
+                newTextIds[identity] = id
+                let key = "t\(id)"
+                if emittedTextByKey[key] == nil { return key }
+            }
+            let baseKey = "\(node.stableKey)|\(node.shortRole)"
+            let occ = seenTextCounts[baseKey, default: 0]
+            seenTextCounts[baseKey, default: 0] = occ + 1
+            return "\(baseKey)#\(occ)"
         }
 
         func commitAllocatedIdentity(baseKey: String, idKey: String, ref: String, isFresh: Bool) {
@@ -225,7 +349,7 @@ public final class SnapshotEngine {
             newIdentityMap[idKey] = ref
         }
 
-        func formatNodeLine(_ node: SemanticNode, ref: String?) -> String {
+        func formatNodeLine(_ node: SemanticNode, ref: String?, withBounds: Bool) -> String {
             var parts: [String] = []
             if let ref = ref { parts.append(ref) }
             parts.append(node.shortRole)
@@ -239,7 +363,7 @@ public final class SnapshotEngine {
                 let v = Self.escapeQuoted(Self.truncateText(val, limit: maxValChars))
                 parts.append("val=\"\(v)\"")
             }
-            if includeBounds, let b = node.bounds {
+            if withBounds, let b = node.bounds {
                 parts.append("[\(b.x),\(b.y),\(b.w),\(b.h)]")
             }
             for s in node.states { parts.append(s) }
@@ -254,7 +378,7 @@ public final class SnapshotEngine {
             return parts.joined(separator: " ")
         }
 
-        func walk(_ node: SemanticNode, indent: Int) {
+        func walk(_ node: SemanticNode, indent: Int, parentRole: String = "", parentLabel: String = "") {
             if emittedCount >= maxNodes || charCount >= contentBudget {
                 truncated = true
                 return
@@ -268,7 +392,7 @@ public final class SnapshotEngine {
                 && node.shownRange == nil
             if isCollapsibleWrapper {
                 for c in node.children {
-                    walk(c, indent: indent)
+                    walk(c, indent: indent, parentRole: parentRole, parentLabel: parentLabel)
                     if emittedCount >= maxNodes || charCount >= contentBudget {
                         truncated = true
                         return
@@ -277,25 +401,46 @@ public final class SnapshotEngine {
                 return
             }
 
+            // Prune redundant child AXStaticText nodes that merely repeat their parent control/heading's label
+            // (ubiquitous in Chromium/Electron/WebKit AX trees; saves 20-40% context chars losslessly).
+            let nodeText = node.value ?? node.label
+            let isRedundantParentLabelText = (node.shortRole == "txt")
+                && !node.isActionable
+                && !node.isLiveStatus
+                && node.children.isEmpty
+                && node.states.isEmpty
+                && parentRole != "win"
+                && parentRole != "web"
+                && !parentLabel.isEmpty
+                && !nodeText.isEmpty
+                && nodeText == parentLabel
+            if isRedundantParentLabelText {
+                return
+            }
+
             let needsContainerRef = node.shownRange != nil && node.totalChildCount > (node.shownRange?.1 ?? 0)
             let assignRef = node.isActionable || needsContainerRef
 
-            var matchesQuery = true
+            var matchesFilter = true
             if hasQuery, let ql = qLower {
-                matchesQuery = node.label.lowercased().contains(ql)
+                matchesFilter = node.label.lowercased().contains(ql)
                     || (node.value?.lowercased().contains(ql) ?? false)
                     || node.shortRole.contains(ql)
             }
+            if matchesFilter && hasRoles {
+                matchesFilter = normRoles.contains(node.shortRole.lowercased())
+            }
 
-            let shouldPrint = !hasQuery || matchesQuery || (indent == 0 && node.shortRole == "win")
-            let willAssignRef = assignRef && (!hasQuery || matchesQuery)
+            let shouldPrint = !hasFilter || matchesFilter || (indent == 0 && (node.shortRole == "win" || node.shortRole == "web"))
+            let willAssignRef = assignRef && (!hasFilter || matchesFilter)
 
             if shouldPrint {
                 let candidate = willAssignRef ? previewOrAllocateIdentity(for: node) : nil
-                let rendered = formatNodeLine(node, ref: candidate?.ref)
+                let rendered = formatNodeLine(node, ref: candidate?.ref, withBounds: includeBounds)
+                let compareLine = includeBounds ? formatNodeLine(node, ref: candidate?.ref, withBounds: false) : rendered
                 let pad = String(repeating: "  ", count: min(indent, 16))
                 let fullLine = pad + rendered
-                if charCount + fullLine.count + 1 > contentBudget {
+                if charCount + Self.encodedCost(fullLine) + 2 > contentBudget {
                     truncated = true
                     return
                 }
@@ -313,21 +458,24 @@ public final class SnapshotEngine {
                     newEntries[cand.ref] = entry
                     emittedOrder.append(cand.ref)
                     emittedRendered[cand.ref] = rendered
+                    emittedCompare[cand.ref] = compareLine
+                    emittedLineOrder.append(cand.ref)
                     emittedCount += 1
-                } else if node.isLiveStatus && !rendered.isEmpty {
-                    let baseStatusKey = "\(node.stableKey)|\(node.shortRole)|\(node.label)"
-                    let occ = seenStatusCounts[baseStatusKey, default: 0]
-                    seenStatusCounts[baseStatusKey, default: 0] = occ + 1
-                    let statusKey = (occ == 0) ? baseStatusKey : "\(baseStatusKey)#\(occ)"
-                    emittedStatusOrder.append(statusKey)
-                    emittedStatusByKey[statusKey] = rendered
+                } else if !rendered.isEmpty {
+                    let textKey = textLineKey(for: node)
+                    emittedTextOrder.append(textKey)
+                    emittedTextByKey[textKey] = rendered
+                    emittedTextCompare[textKey] = compareLine
+                    emittedLineOrder.append(textKey)
                 }
                 lines.append(fullLine)
-                charCount += fullLine.count + 1
+                charCount += Self.encodedCost(fullLine) + 2
             }
 
+            let nextParentRole = shouldPrint ? node.shortRole : parentRole
+            let nextParentLabel = shouldPrint ? node.label : parentLabel
             for c in node.children {
-                walk(c, indent: indent + 1)
+                walk(c, indent: indent + 1, parentRole: nextParentRole, parentLabel: nextParentLabel)
                 if emittedCount >= maxNodes || charCount >= contentBudget {
                     truncated = true
                     return
@@ -348,61 +496,90 @@ public final class SnapshotEngine {
         st.currentRev = nextRev
         st.entriesByRef = newEntries
         st.refByIdentityKey = newIdentityMap
-        if !isPartialScope && !hasQuery {
+        st.textIdByElement = newTextIds
+        if !isPartialScope && !hasFilter {
             st.activeScope = scope
             st.lastFullOrder = emittedOrder
             st.lastRenderedByRef = emittedRendered
-            st.lastStatusOrder = emittedStatusOrder
-            st.lastStatusByKey = emittedStatusByKey
+            st.lastCompareByRef = emittedCompare
+            st.lastTextOrder = emittedTextOrder
+            st.lastTextByKey = emittedTextByKey
+            st.lastTextCompareByKey = emittedTextCompare
+            st.lastLineOrder = emittedLineOrder
+            st.recordHistory(
+                rev: nextRev,
+                record: RevisionRecord(
+                    scope: scope,
+                    order: emittedOrder,
+                    rendered: emittedRendered,
+                    compare: emittedCompare,
+                    textOrder: emittedTextOrder,
+                    textRendered: emittedTextByKey,
+                    textCompare: emittedTextCompare,
+                    lineOrder: emittedLineOrder
+                )
+            )
         } else {
             for (r, txt) in emittedRendered { st.lastRenderedByRef[r] = txt }
+            for (r, cmp) in emittedCompare { st.lastCompareByRef[r] = cmp }
         }
 
         let effectiveBase = baseRev ?? (wantDiff && prevRev > 0 ? prevRev : nil)
-        if wantDiff, let bRev = effectiveBase, bRev == prevRev, prevScope == scope, !prevOrder.isEmpty, !isPartialScope, !hasQuery {
+        let baseRecord: RevisionRecord? = {
+            guard let bRev = effectiveBase else { return nil }
+            if let hit = prevHistory[bRev] { return hit }
+            return (bRev == prevRev) ? fallbackPrevRecord : nil
+        }()
+        if wantDiff, let bRev = effectiveBase, let rec = baseRecord, rec.scope == scope, !rec.lineOrder.isEmpty, !isPartialScope, !hasFilter {
             var diffLines: [String] = []
-            let currSet = Set(emittedOrder)
-            let prevSet = Set(prevOrder)
-
-            for r in prevOrder where !currSet.contains(r) {
-                if let oldLine = prevRendered[r] { diffLines.append("- \(oldLine)") }
-            }
-            for r in emittedOrder {
-                guard let newLine = emittedRendered[r] else { continue }
-                if !prevSet.contains(r) {
-                    diffLines.append("+ \(newLine)")
-                } else if prevRendered[r] != newLine {
-                    diffLines.append("~ \(newLine)")
+            func appendChanges(
+                old: (order: [String], rendered: [String: String], compare: [String: String]),
+                new: (order: [String], rendered: [String: String], compare: [String: String])
+            ) {
+                let currSet = Set(new.order)
+                let prevSet = Set(old.order)
+                for key in old.order where !currSet.contains(key) {
+                    if let oldLine = old.rendered[key] { diffLines.append("- \(oldLine)") }
+                }
+                for key in new.order {
+                    guard let newLine = new.rendered[key] else { continue }
+                    if !prevSet.contains(key) {
+                        diffLines.append("+ \(newLine)")
+                    } else if (old.compare[key] ?? old.rendered[key]) != (new.compare[key] ?? newLine) {
+                        diffLines.append("~ \(newLine)")
+                    }
                 }
             }
+            appendChanges(
+                old: (rec.order, rec.rendered, rec.compare),
+                new: (emittedOrder, emittedRendered, emittedCompare)
+            )
+            appendChanges(
+                old: (rec.textOrder, rec.textRendered, rec.textCompare),
+                new: (emittedTextOrder, emittedTextByKey, emittedTextCompare)
+            )
 
-            let currStatusSet = Set(emittedStatusOrder)
-            let prevStatusSet = Set(prevStatusOrder)
-            for k in prevStatusOrder where !currStatusSet.contains(k) {
-                if let oldLine = prevStatusByKey[k] { diffLines.append("- \(oldLine)") }
-            }
-            for k in emittedStatusOrder {
-                guard let newLine = emittedStatusByKey[k] else { continue }
-                if !prevStatusSet.contains(k) {
-                    diffLines.append("+ \(newLine)")
-                } else if prevStatusByKey[k] != newLine {
-                    diffLines.append("~ \(newLine)")
-                }
-            }
+            // A diff cannot express moves, so any reordering of surviving lines falls back to full.
+            let currentKeys = Set(emittedLineOrder)
+            let baseKeys = Set(rec.lineOrder)
+            let reordered = rec.lineOrder.filter(currentKeys.contains) != emittedLineOrder.filter(baseKeys.contains)
 
-            let fullLineCount = max(1, emittedOrder.count + emittedStatusOrder.count)
-            if Double(diffLines.count) <= Double(fullLineCount) * 0.60 {
-                let diffHeader = "# win:\(wid) rev:\(nextRev) base:\(bRev) changed:\(diffLines.count)"
-                var outLines = [diffHeader]
-                if axBlind {
-                    outLines.append("# warning: ax_blind_suspected (exposed_nodes=\(capture.visitedNodes))")
-                }
-                outLines.append(contentsOf: diffLines)
+            let fullLineCount = max(1, emittedLineOrder.count)
+            var outLines = ["# win:\(wid) rev:\(nextRev) base:\(bRev) changed:\(diffLines.count)"]
+            if axBlind {
+                outLines.append("# warning: ax_blind_suspected (exposed_nodes=\(capture.visitedNodes))")
+            }
+            outLines.append(contentsOf: diffLines)
+            if truncated {
+                outLines.append(footer)
+            }
+            let diffTree = outLines.joined(separator: "\n")
+            if !reordered, Double(diffLines.count) <= Double(fullLineCount) * 0.60, Self.encodedCost(diffTree) <= maxChars {
                 return SnapshotOutput(
                     rev: nextRev,
                     baseRev: bRev,
                     mode: "diff",
-                    tree: outLines.joined(separator: "\n"),
+                    tree: diffTree,
                     visitedNodes: capture.visitedNodes,
                     emittedNodes: emittedCount,
                     truncated: truncated,
@@ -423,6 +600,18 @@ public final class SnapshotEngine {
             axBlindSuspected: axBlind,
             changedCount: nil
         )
+    }
+
+    /// Length of `raw` once JSON-encoded (in Unicode scalars), which is what the caller's context pays for.
+    public static func encodedCost(_ raw: String) -> Int {
+        var cost = 0
+        for scalar in raw.unicodeScalars {
+            switch scalar {
+            case "\"", "\\", "\n", "\r", "\t": cost += 2
+            default: cost += scalar.value < 0x20 ? 6 : 1
+            }
+        }
+        return cost
     }
 
     public static func escapeQuoted(_ raw: String) -> String {

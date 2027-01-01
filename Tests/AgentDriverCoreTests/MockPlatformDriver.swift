@@ -15,17 +15,24 @@ final class MockPlatformDriver: PlatformDriver {
     var menuCreatesNewWindowId: Int? = nil
     var roleChangedOnAction = false
     var performActionCalls = 0
+    var performInputCalls = 0
+    var lastCaptureBypassPagination: Bool? = nil
     var beginSettleCalls = 0
     var waitSettleCalls = 0
     var cancelSettleCalls = 0
     var lastSettleAnchorAtWaitStart: Bool? = nil
     var lastAdapterCall: (name: String, args: [String: Any])?
     var lastWaitStallMs: Int? = nil
+    var lastWaitIdleMs: Int? = nil
     var lastWaitKeepA11y: Bool? = nil
     var lastOcrQuery: String? = nil
     var lastOcrOffset: Int? = nil
     var lastOcrMaxBlocks: Int? = nil
     var lastOcrMaxChars: Int? = nil
+    var lastOcrIncludeBlocks: Bool? = nil
+    var closeWindowReturnsClosed = false
+    var defaultWindowLagsAfterMenu = false
+    var lastWindowOpTarget: TargetQuery? = nil
     var treeNodes: [SemanticNode]
     private var menuInvoked = false
 
@@ -82,7 +89,19 @@ final class MockPlatformDriver: PlatformDriver {
 
     func listWindows(target: TargetQuery?) throws -> [WindowInfo] {
         if closeWindowOnAction && performActionCalls > 0 { return [] }
-        return [makeWindow(canonicalTarget)]
+        var out = [makeWindow(canonicalTarget)]
+        if menuInvoked, let newWid = menuCreatesNewWindowId {
+            let newTarget = CanonicalTarget(
+                bundleId: canonicalTarget.bundleId,
+                name: canonicalTarget.name,
+                appPath: canonicalTarget.appPath,
+                pid: canonicalTarget.pid,
+                windowId: newWid,
+                windowTitle: "Untitled 2"
+            )
+            out.append(makeWindow(newTarget))
+        }
+        return out
     }
 
     func resolveWindow(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo) {
@@ -92,6 +111,10 @@ final class MockPlatformDriver: PlatformDriver {
         }
         if closeWindowOnAction && performActionCalls > 0 {
             throw DriverError(.targetNotFound, "Window \(canonicalTarget.windowId!) closed.")
+        }
+        if menuInvoked, let newWid = menuCreatesNewWindowId, query.windowId == newWid {
+            let created = canonicalTarget.withWindowId(newWid, title: "Untitled 2")
+            return (created, makeWindow(created))
         }
         return (canonicalTarget, makeWindow(canonicalTarget))
     }
@@ -106,18 +129,28 @@ final class MockPlatformDriver: PlatformDriver {
     }
 
     func windowOp(target: TargetQuery, op: String, rect: RectDTO?, force: Bool, guards: GuardContext) throws -> (result: [String: Any], invalidatedWindowId: Int?) {
+        lastWindowOpTarget = target
         if op == "close" && closeOpensSheet {
             return (["ok": true, "op": op, "close_status": "sheet_opened", "target": canonicalTarget.toDict()], nil)
+        }
+        if op == "close" && closeWindowReturnsClosed {
+            return (["ok": true, "op": op, "close_status": "closed", "target": canonicalTarget.toDict()], canonicalTarget.windowId)
         }
         return (["ok": true, "op": op, "window_id": canonicalTarget.windowId!], op == "close" ? canonicalTarget.windowId : nil)
     }
 
     func captureRawTree(target: TargetQuery, scope: String, scopeHandle: AnyObject?, offset: Int, visitBudget: Int, maxDepth: Int, includeBounds: Bool, keepA11y: Bool) throws -> RawTreeCapture {
+        try captureRawTree(target: target, scope: scope, scopeHandle: scopeHandle, offset: offset, visitBudget: visitBudget, maxDepth: maxDepth, includeBounds: includeBounds, keepA11y: keepA11y, bypassPagination: false)
+    }
+
+    func captureRawTree(target: TargetQuery, scope: String, scopeHandle: AnyObject?, offset: Int, visitBudget: Int, maxDepth: Int, includeBounds: Bool, keepA11y: Bool, bypassPagination: Bool) throws -> RawTreeCapture {
+        lastCaptureBypassPagination = bypassPagination
         if closeWindowOnAction && performActionCalls > 0 {
             throw DriverError(.targetNotFound, "Window closed after action.")
         }
         let activeTarget: CanonicalTarget
-        if menuInvoked, let newWid = menuCreatesNewWindowId {
+        let lagging = defaultWindowLagsAfterMenu && target.windowId != menuCreatesNewWindowId
+        if menuInvoked, let newWid = menuCreatesNewWindowId, !lagging {
             activeTarget = CanonicalTarget(
                 bundleId: canonicalTarget.bundleId,
                 name: canonicalTarget.name,
@@ -159,6 +192,12 @@ final class MockPlatformDriver: PlatformDriver {
         ]
     }
 
+    func appWindowIds(pid: Int32) -> Set<Int>? {
+        var ids: Set<Int> = [canonicalTarget.windowId!]
+        if menuInvoked, let newWid = menuCreatesNewWindowId { ids.insert(newWid) }
+        return ids
+    }
+
     func invokeMenuBar(target: CanonicalTarget, path: [String]) throws -> String {
         menuInvoked = true
         return path.joined(separator: " > ")
@@ -195,7 +234,8 @@ final class MockPlatformDriver: PlatformDriver {
     func waitForHumanIdle(thresholdMs: Int, maxWaitMs: Int, ignore: Bool) throws {}
 
     func performInput(target: CanonicalTarget, op: String, params: [String: Any], guards: GuardContext) throws -> InputOutcome {
-        InputOutcome(methodUsed: "postToPid", focusSwitched: false, focusRestored: false, clipboardRestored: false)
+        performInputCalls += 1
+        return InputOutcome(methodUsed: "postToPid", focusSwitched: false, focusRestored: false, clipboardRestored: false)
     }
 
     func releaseAllHeld() {}
@@ -207,6 +247,13 @@ final class MockPlatformDriver: PlatformDriver {
 
     func waitForEvent(target: CanonicalTarget, until: String, timeoutMs: Int, stallMs: Int, watchFile: String?, textNeedle: String?, keepA11y: Bool, cancelFlag: () -> Bool) throws -> WaitResult {
         lastWaitStallMs = stallMs
+        lastWaitKeepA11y = keepA11y
+        return WaitResult(matched: true, until: until, elapsedMs: 12, eventsSeen: 1, lastActivityAt: "2026-12-30T00:00:00Z")
+    }
+
+    func waitForEvent(target: CanonicalTarget, until: String, timeoutMs: Int, stallMs: Int, idleMs: Int?, watchFile: String?, textNeedle: String?, keepA11y: Bool, cancelFlag: () -> Bool) throws -> WaitResult {
+        lastWaitStallMs = stallMs
+        lastWaitIdleMs = idleMs
         lastWaitKeepA11y = keepA11y
         return WaitResult(matched: true, until: until, elapsedMs: 12, eventsSeen: 1, lastActivityAt: "2026-12-30T00:00:00Z")
     }
@@ -250,6 +297,10 @@ final class MockPlatformDriver: PlatformDriver {
     }
 
     func ocrWindow(target: TargetQuery, languages: [String], keepImage: Bool, minConfidence: Double, query: String?, offset: Int, maxBlocks: Int, maxChars: Int) throws -> (CanonicalTarget, OcrResult) {
+        try ocrWindow(target: target, languages: languages, keepImage: keepImage, minConfidence: minConfidence, query: query, offset: offset, maxBlocks: maxBlocks, maxChars: maxChars, includeBlocks: true)
+    }
+
+    func ocrWindow(target: TargetQuery, languages: [String], keepImage: Bool, minConfidence: Double, query: String?, offset: Int, maxBlocks: Int, maxChars: Int, includeBlocks: Bool) throws -> (CanonicalTarget, OcrResult) {
         guard perms.screenRecording else {
             throw DriverError(.permission, "Screen Recording permission not granted.", hint: "Run: agent-driver grant --with-vision --wait-sec 120")
         }
@@ -257,6 +308,7 @@ final class MockPlatformDriver: PlatformDriver {
         lastOcrOffset = offset
         lastOcrMaxBlocks = maxBlocks
         lastOcrMaxChars = maxChars
+        lastOcrIncludeBlocks = includeBlocks
         let block = OcrBlock(ref: "@o1", text: "Submit", confidence: 0.99, windowRect: RectDTO(x: 100, y: 200, w: 80, h: 30), screenCenterX: 140, screenCenterY: 215)
         return (canonicalTarget, OcrResult(blocks: [block], totalCount: 1, truncated: false, compactText: "# win:1001 ocr_blocks:1\n@o1 \"Submit\" [100,200,80,30] click=(140,215)", imageWidth: 800, imageHeight: 600, capturePath: keepImage ? "/tmp/mock.png" : nil))
     }

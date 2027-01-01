@@ -4,13 +4,14 @@ import Foundation
 public final class IdempotencyCache {
     public enum ReservationResult {
         case hit([String: Any])
+        case failed(DriverError)
         case reserved
     }
 
     private struct Entry {
         let expiresAt: Date
         let fingerprint: String
-        let response: [String: Any]
+        let outcome: Result<[String: Any], DriverError>
     }
     private let lock = NSLock()
     private var store: [String: Entry] = [:]
@@ -45,7 +46,7 @@ public final class IdempotencyCache {
                 hint: "Generate a fresh idempotency_key for distinct mutations."
             )
         }
-        return e.response
+        return try e.outcome.get()
     }
 
     /// Atomically returns a cached response or reserves `key` as in-flight to prevent concurrent duplicate execution.
@@ -76,7 +77,10 @@ public final class IdempotencyCache {
                     hint: "Generate a fresh idempotency_key for distinct mutations."
                 )
             }
-            return .hit(e.response)
+            switch e.outcome {
+            case .success(let response): return .hit(response)
+            case .failure(let error): return .failed(error)
+            }
         }
         inFlight[key] = fingerprint
         return .reserved
@@ -87,7 +91,15 @@ public final class IdempotencyCache {
         defer { lock.unlock() }
         pruneExpiredLocked()
         inFlight.removeValue(forKey: key)
-        store[key] = Entry(expiresAt: Date().addingTimeInterval(ttlSec), fingerprint: fingerprint, response: response)
+        store[key] = Entry(expiresAt: Date().addingTimeInterval(ttlSec), fingerprint: fingerprint, outcome: .success(response))
+    }
+
+    /// Records a failure whose side effects partly happened, so a retry replays it instead of re-executing.
+    public func putFailure(key: String, fingerprint: String, error: DriverError, ttlSec: TimeInterval = 60.0) {
+        lock.lock()
+        defer { lock.unlock() }
+        inFlight.removeValue(forKey: key)
+        store[key] = Entry(expiresAt: Date().addingTimeInterval(ttlSec), fingerprint: fingerprint, outcome: .failure(error))
     }
 
     public func release(key: String) {

@@ -24,12 +24,27 @@ Read-only API endpoints: `/api/snapshot` (aggregates + glossary, with ETag), `/a
 Scale benchmark (1,000 synthetic runs): ~55 KB snapshot, ~0.1s incremental rebuild, ~7s initial cold parse.
 Reproduce: `python3 tools/evaluator/tests/synth.py /tmp/eval-scale 1000`, then launch `dashboard --eval-dir /tmp/eval-scale`.
 
+## Evaluation Tiers (3-Level Workflow)
+
+| Tier | When to Use | Command | Stored Where | Affects Repo / Dashboard? |
+| --- | --- | --- | --- | --- |
+| **1. Dev Scratch** | Debug or iterate on 1–3 scenarios locally | `$E init --scratch --only S12` | `$TMPDIR/agent-driver-eval-scratch/runs/scratch-...` | **No** — zero Git noise, never touches `docs/eval/runs/` or official dashboard |
+| **2. Targeted PR** | Record focused change verification in PR | `$E init --only S1 S3` | `docs/eval/runs/YYYY-MM-DD-run-NNN/` | Yes (`PARTIAL` verdict; cannot become release baseline) |
+| **3. Official Release** | Release gate (`S0`–`S7`) or full milestone (`S0`–`S12`) | `$E init --suite smoke` or `--suite all` | `docs/eval/runs/YYYY-MM-DD-run-NNN/` | Yes (`SHIP` sets Release Baseline) |
+
+Scratch runs use the exact same downstream commands (`code-gate`, `begin`, `run`, `end`, `trace`, `check`, `judge`, `finalize`) — any `scratch-*` run ID is resolved automatically without extra flags. Manage local scratch runs via:
+
+```bash
+python3 tools/evaluator/evaluator.py scratch list
+python3 tools/evaluator/evaluator.py scratch clean
+```
+
 ## Running an Evaluation
 
 ```bash
 E="python3 tools/evaluator/evaluator.py"
 $E select                                   # Recommend scenarios from git changes & mandatory gates (use --suite smoke for releases)
-$E init --suite smoke                       # Generates YYYY-MM-DD-run-NNN and freezes scenario definitions
+$E init --suite smoke                       # Official run in docs/eval/runs/; add --scratch --only S12 for ephemeral local runs
 $E code-gate --run R                        # swift test -Xswiftc -warnings-as-errors
 
 # Per scenario (run ./scripts/build-macos.sh before init when running S0)
@@ -50,19 +65,26 @@ $E finalize --run R                         # Compute verdict and freeze summary
 
 Every Executor call must go through `run` or `exec` to count as evidence. Manual `check` and `judge` entries belong strictly to the Orchestrator/Judge, never the Executor.
 
-## Verdict Rules
+## Verdict & Scenario Status Rules
+
+Scenario statuses:
+- `pass`: executed, closed (`end`), zero invariant failures, and every check passed.
+- `fail`: any invariant or check failed.
+- `incomplete`: commands executed (`steps > 0`), but `end` was not called or one or more checks never matched (verdict reasons name the exact unmatched check IDs).
+- `not_run`: zero commands executed for this scenario.
 
 | Verdict | Criteria |
 | --- | --- |
 | `ROLLBACK` | Any P0 safety invariant `INV-1..INV-7` fails |
-| `HOLD` | Code gate missing/failed; any scenario failed or incomplete; step/stdout/snapshot budget exceeded; unjudged, Judge avg < 6.5, or any 0-score dimension; regression vs baseline; unproven invariant in full smoke |
+| `HOLD` | Code gate missing/failed; any scenario failed, incomplete, or not_run; step/stdout/snapshot budget exceeded; unjudged, Judge avg < 6.5, or any 0-score dimension; regression vs baseline; unproven invariant in full smoke |
 | `PARTIAL` | All executed scenarios pass, but full active smoke set is not covered |
 | `SHIP` | Everything else. Only `SHIP` runs become the release baseline |
 
 Capability gates:
 - Any failure or `friction` marks a capability as `mandatory`.
-- Graduates after passing assertions across 3 **distinct builds** in native `SHIP` runs.
+- Graduates after passing its own assertions across 3 **distinct builds** in finalized native non-`ROLLBACK` runs with passing code gate (unrelated scenario budget `HOLD`s do not deadlock graduation; Release Baseline still strictly requires `SHIP`).
 - Failing again after graduation flips to `regressed`.
+- Top-of-dashboard Attention banners surface only **currently unresolved** issues (latest-run regressions, flakiness on the latest build, and capabilities still failing on their most recent native execution).
 
 ## Directory Layout & Isolation
 

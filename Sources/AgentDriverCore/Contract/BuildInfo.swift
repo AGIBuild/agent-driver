@@ -38,6 +38,10 @@ public enum BuildInfo {
         v1DirURL.appendingPathComponent("daemon.lock", isDirectory: false).path
     }
 
+    public static var serverLockPath: String {
+        v1DirURL.appendingPathComponent("daemon.server.lock", isDirectory: false).path
+    }
+
     public static var statePath: String {
         v1DirURL.appendingPathComponent("state.json", isDirectory: false).path
     }

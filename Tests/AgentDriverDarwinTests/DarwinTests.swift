@@ -372,6 +372,14 @@ final class DarwinTests: XCTestCase {
         XCTAssertThrowsError(try appWin.resolveApp(TargetQuery(pid: 999_999))) { err in
             XCTAssertEqual((err as? DriverError)?.errorClass, .targetNotFound)
         }
+        // Standalone --window-id resolves owning app without --app/--pid and fails closed when absent
+        XCTAssertThrowsError(try appWin.resolveApp(TargetQuery(windowId: 999_999_999))) { err in
+            XCTAssertEqual((err as? DriverError)?.errorClass, .targetNotFound)
+        }
+        if let anyWin = try? appWin.listWindows(target: nil).first {
+            let resolved = try? appWin.resolveApp(TargetQuery(windowId: anyWin.windowId))
+            XCTAssertEqual(resolved?.pid, anyWin.pid)
+        }
 
         let reg = DarwinAdapterRegistry(ax: ax, appWindows: appWin, sessionGuard: sg)
         let names = reg.list().map { $0.name }
@@ -430,6 +438,19 @@ final class DarwinTests: XCTestCase {
         XCTAssertEqual(queried.totalCount, 1)
         XCTAssertFalse(queried.truncated)
         XCTAssertEqual(queried.blocks.first?.ref, "@o199")
+
+        // Compact mode (includeBlocks: false) fits significantly more OCR blocks within the same char budget
+        let compactBudgeted = DarwinVisionService.applyOcrBudget(
+            blocks: denseBlocks, windowId: 356, bundleId: "com.apple.ActivityMonitor",
+            query: nil, offset: 0, maxBlocks: 80, maxChars: 6800, includeBlocks: false
+        )
+        XCTAssertGreaterThan(compactBudgeted.blocks.count, budgeted.blocks.count)
+        let compactJson = JsonCodec.serialize(OcrResult(
+            blocks: compactBudgeted.blocks, totalCount: compactBudgeted.totalCount, truncated: compactBudgeted.truncated,
+            compactText: compactBudgeted.compactText, imageWidth: 1440, imageHeight: 885
+        ).toDict(includeBlocks: false))
+        XCTAssertFalse(compactJson.contains("\"blocks\""))
+        XCTAssertLessThanOrEqual(compactJson.count, 7200)
     }
 
     func testNormalizedLinesAndDefaultWindowSkipsAttachedSheet() {
@@ -451,5 +472,42 @@ final class DarwinTests: XCTestCase {
         XCTAssertEqual(picked?.windowId, 1466)
         // If axWindowIds is empty (e.g. non-AX fallback), falls back cleanly to first window.
         XCTAssertEqual(DarwinAppWindowService.selectDefaultWindow(from: [sheetWin, mainWin], axWindowIds: [])?.windowId, 1486)
+
+        // Homogeneous repeating AXGroup (>12 items, >=70% same repeating role) paginates; mixed form AXGroup does not.
+        let sidebarRoles = Array(repeating: "AXButton", count: 14) + ["AXHeading", "AXStaticText"]
+        XCTAssertTrue(DarwinAXHelpers.shouldPaginateGroup(sampledChildRoles: sidebarRoles, totalCount: 24))
+        let mixedFormRoles = ["AXHeading", "AXTextField", "AXStaticText", "AXTextField", "AXCheckBox", "AXButton", "AXButton", "AXPopUpButton", "AXHeading", "AXTextArea", "AXStaticText", "AXLink", "AXSlider", "AXGroup"]
+        XCTAssertFalse(DarwinAXHelpers.shouldPaginateGroup(sampledChildRoles: mixedFormRoles, totalCount: 14))
+        XCTAssertFalse(DarwinAXHelpers.shouldPaginateGroup(sampledChildRoles: Array(repeating: "AXButton", count: 12), totalCount: 12))
+    }
+
+    func testDynamicChromeLabelNormalizationAndPromisedClipboardFailClosed() {
+        XCTAssertEqual(
+            DarwinAXHelpers.normalizedActionLabel("agent-driver S12 Eval SPA - Memory usage - 20.0 MB"),
+            "agent-driver S12 Eval SPA"
+        )
+        XCTAssertEqual(
+            DarwinAXHelpers.normalizedActionLabel("agent-driver S12 Eval SPA - Memory usage - 24.5 MB"),
+            "agent-driver S12 Eval SPA"
+        )
+        XCTAssertNotEqual(
+            DarwinAXHelpers.normalizedActionLabel("Cancel"),
+            DarwinAXHelpers.normalizedActionLabel("Delete")
+        )
+
+        // INV-CLIP1: A pasteboard item containing ONLY a promised type must fail closed instead of silently wiping.
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        let promisedType = NSPasteboard.PasteboardType("com.apple.NSFilesPromisePboardType")
+        let item = NSPasteboardItem()
+        item.setData(Data(), forType: promisedType)
+        pb.clearContents()
+        pb.writeObjects([item])
+        let guardObj = DarwinClipboardGuard()
+        XCTAssertThrowsError(try guardObj.capture(from: pb)) { err in
+            let derr = err as? DriverError
+            XCTAssertEqual(derr?.errorClass, .actionFailed)
+            XCTAssertEqual(derr?.data["reason"] as? String, "clipboard_promised_data")
+        }
     }
 }

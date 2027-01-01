@@ -235,22 +235,25 @@ public struct CliArgs {
 
     public func multiValues(_ flag: String) -> [String] {
         let prefix = "\(flag)="
+        var out: [String] = []
         var i = 1
         while i < raw.count {
             let tok = raw[i]
             if tok == "--" { break }
             if tok.hasPrefix(prefix) {
                 let v = String(tok.dropFirst(prefix.count))
-                return v.isEmpty ? [] : [v]
+                if !v.isEmpty { out.append(v) }
+                i += 1
+                continue
             }
             if tok == flag {
-                var out: [String] = []
                 var j = i + 1
                 while j < raw.count && !raw[j].hasPrefix("--") && raw[j] != "-h" {
                     out.append(raw[j])
                     j += 1
                 }
-                return out
+                i = j
+                continue
             }
             if tok.hasPrefix("-") && tok != "-" {
                 i = advancePastOption(at: i)
@@ -258,7 +261,7 @@ public struct CliArgs {
             }
             i += 1
         }
-        return []
+        return out
     }
 
     /// Parses `--rect=x,y,w,h` (or `--rect x,y,w,h`), supporting negative multi-display coordinates.

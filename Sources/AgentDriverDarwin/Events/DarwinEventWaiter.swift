@@ -82,6 +82,282 @@ private final class DarwinAXRunLoop: @unchecked Sendable {
     }
 }
 
+/// Persistent per-PID `AXObserver` hub eliminating 12-24 Mach IPCs per `act`/`input`/`batch`/`wait` call.
+/// Callbacks strictly update an in-memory atomic sequence + signal waiters (zero AX IPC on the RunLoop thread),
+/// and unused entries automatically detach after 15s idle (or when the target PID exits) to prevent RunLoop noise.
+private final class DarwinAXObserverHub: @unchecked Sendable {
+    static let shared = DarwinAXObserverHub()
+
+    static let standardNotifications: [String] = [
+        kAXValueChangedNotification,
+        "AXSelectedTextChanged",
+        kAXLayoutChangedNotification,
+        kAXUIElementDestroyedNotification,
+        kAXWindowCreatedNotification,
+        kAXFocusedUIElementChangedNotification,
+        kAXTitleChangedNotification,
+        "AXLoadComplete",
+        "AXChildrenChanged",
+        "AXLiveRegionChanged"
+    ]
+
+    final class PidState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seq: UInt64 = 0
+        private var valueSeq: UInt64 = 0
+        private var lastEventAt: Date?
+        private var lastValueEventAt: Date?
+        private var nextWaiterId: UInt64 = 1
+        private var waiters: [UInt64: DispatchSemaphore] = [:]
+
+        func onEvent(isValueMutation: Bool = false) {
+            let now = Date()
+            lock.lock()
+            seq &+= 1
+            lastEventAt = now
+            if isValueMutation {
+                valueSeq &+= 1
+                lastValueEventAt = now
+            }
+            let sems = Array(waiters.values)
+            lock.unlock()
+            for s in sems { s.signal() }
+        }
+
+        func snapshot() -> (seq: UInt64, lastEventAt: Date?, valueSeq: UInt64, lastValueEventAt: Date?) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (seq, lastEventAt, valueSeq, lastValueEventAt)
+        }
+
+        func addWaiter(_ sem: DispatchSemaphore) -> UInt64 {
+            lock.lock()
+            defer { lock.unlock() }
+            let id = nextWaiterId
+            nextWaiterId &+= 1
+            waiters[id] = sem
+            return id
+        }
+
+        func removeWaiter(_ id: UInt64) {
+            lock.lock()
+            waiters.removeValue(forKey: id)
+            lock.unlock()
+        }
+    }
+
+    private final class Entry {
+        let pid: Int32
+        let observer: AXObserver
+        let appEl: AXUIElement
+        let source: CFRunLoopSource
+        let state: PidState
+        let retainedState: Unmanaged<PidState>
+        var activeUsers: Int = 0
+        var lastUsedAt: Date = Date()
+
+        init(pid: Int32, observer: AXObserver, appEl: AXUIElement, source: CFRunLoopSource, state: PidState, retainedState: Unmanaged<PidState>) {
+            self.pid = pid
+            self.observer = observer
+            self.appEl = appEl
+            self.source = source
+            self.state = state
+            self.retainedState = retainedState
+        }
+    }
+
+    final class Handle {
+        let pid: Int32
+        let state: PidState
+        private let lock = NSLock()
+        private var released = false
+
+        init(pid: Int32, state: PidState) {
+            self.pid = pid
+            self.state = state
+        }
+
+        func release() {
+            lock.lock()
+            let already = released
+            released = true
+            lock.unlock()
+            if !already {
+                DarwinAXObserverHub.shared.release(pid: pid)
+            }
+        }
+
+        deinit { release() }
+    }
+
+    private let lock = NSLock()
+    private var entries: [Int32: Entry] = [:]
+    private let sweepQueue = DispatchQueue(label: "com.agibuild.agent-driver.ax-hub-sweep", qos: .utility)
+    private var sweepScheduled = false
+    private let idleEvictionSec: TimeInterval = 15.0
+
+    private init() {}
+
+    private static func isAlive(_ pid: Int32) -> Bool {
+        guard pid > 1 else { return false }
+        return Darwin.kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    func acquire(pid: Int32) -> Handle? {
+        guard pid > 0, AXIsProcessTrusted(), Self.isAlive(pid) else { return nil }
+        lock.lock()
+        if let existing = entries[pid] {
+            existing.activeUsers += 1
+            existing.lastUsedAt = Date()
+            let st = existing.state
+            lock.unlock()
+            return Handle(pid: pid, state: st)
+        }
+        lock.unlock()
+
+        // Create and attach outside `lock` so slow AX IPC never blocks other PIDs.
+        let state = PidState()
+        let retained = Unmanaged.passRetained(state)
+        let cb: AXObserverCallback = { _, _, notification, refcon in
+            guard let refcon = refcon else { return }
+            let n = notification as String
+            let isVal = (n == kAXValueChangedNotification || n == "AXSelectedTextChanged")
+            Unmanaged<PidState>.fromOpaque(refcon).takeUnretainedValue().onEvent(isValueMutation: isVal)
+        }
+        var obsRef: AXObserver?
+        guard AXObserverCreate(pid, cb, &obsRef) == .success, let obs = obsRef else {
+            retained.release()
+            return nil
+        }
+        let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.25)
+        for n in Self.standardNotifications {
+            _ = AXObserverAddNotification(obs, appEl, n as CFString, retained.toOpaque())
+        }
+        let src = AXObserverGetRunLoopSource(obs)
+        guard DarwinAXRunLoop.shared.addSource(src) else {
+            for n in Self.standardNotifications {
+                _ = AXObserverRemoveNotification(obs, appEl, n as CFString)
+            }
+            retained.release()
+            return nil
+        }
+
+        let created = Entry(pid: pid, observer: obs, appEl: appEl, source: src, state: state, retainedState: retained)
+        var loser: Entry? = nil
+        var winnerState: PidState = state
+
+        lock.lock()
+        if let existing = entries[pid] {
+            existing.activeUsers += 1
+            existing.lastUsedAt = Date()
+            winnerState = existing.state
+            loser = created
+        } else {
+            created.activeUsers = 1
+            created.lastUsedAt = Date()
+            entries[pid] = created
+            scheduleSweepLocked()
+        }
+        lock.unlock()
+
+        if let dup = loser {
+            Self.detach(dup)
+        }
+        return Handle(pid: pid, state: winnerState)
+    }
+
+    func release(pid: Int32) {
+        lock.lock()
+        if let entry = entries[pid] {
+            entry.activeUsers = max(0, entry.activeUsers - 1)
+            entry.lastUsedAt = Date()
+        }
+        lock.unlock()
+    }
+
+    private func scheduleSweepLocked() {
+        guard !sweepScheduled else { return }
+        sweepScheduled = true
+        sweepQueue.asyncAfter(deadline: .now() + 10.0) { [weak self] in
+            self?.runSweep()
+        }
+    }
+
+    private func runSweep() {
+        let now = Date()
+        var toDetach: [Entry] = []
+        lock.lock()
+        sweepScheduled = false
+        for (pid, entry) in entries {
+            if entry.activeUsers == 0 && (!Self.isAlive(pid) || now.timeIntervalSince(entry.lastUsedAt) >= idleEvictionSec) {
+                toDetach.append(entry)
+            }
+        }
+        for entry in toDetach {
+            entries.removeValue(forKey: entry.pid)
+        }
+        if !entries.isEmpty {
+            scheduleSweepLocked()
+        }
+        lock.unlock()
+
+        for entry in toDetach {
+            Self.detach(entry)
+        }
+    }
+
+    private static func detach(_ entry: Entry) {
+        // Remove RunLoop source synchronously FIRST so no callback can fire after this line.
+        DarwinAXRunLoop.shared.removeSource(entry.source)
+        for n in standardNotifications {
+            _ = AXObserverRemoveNotification(entry.observer, entry.appEl, n as CFString)
+        }
+        entry.retainedState.release()
+    }
+}
+
+/// Lightweight event-driven cold-hydration helper backed by `DarwinAXObserverHub`.
+public final class DarwinHydrationWaiter {
+    private let handle: DarwinAXObserverHub.Handle
+    private var lastSeenSeq: UInt64
+
+    public init?(pid: Int32) {
+        guard let h = DarwinAXObserverHub.shared.acquire(pid: pid) else { return nil }
+        self.handle = h
+        self.lastSeenSeq = h.state.snapshot().seq
+    }
+
+    public func waitForNextEvent(timeoutMs: Int) -> Bool {
+        let clamped = max(10, timeoutMs)
+        let cur = handle.state.snapshot().seq
+        if cur != lastSeenSeq {
+            lastSeenSeq = cur
+            return true
+        }
+        let sem = DispatchSemaphore(value: 0)
+        let wid = handle.state.addWaiter(sem)
+        defer { handle.state.removeWaiter(wid) }
+        if handle.state.snapshot().seq != lastSeenSeq {
+            lastSeenSeq = handle.state.snapshot().seq
+            return true
+        }
+        _ = sem.wait(timeout: .now() + .milliseconds(clamped))
+        let after = handle.state.snapshot().seq
+        if after != lastSeenSeq {
+            lastSeenSeq = after
+            return true
+        }
+        return false
+    }
+
+    public func finish() {
+        handle.release()
+    }
+
+    deinit { finish() }
+}
+
 /// Pre-armed macOS AXObserver settle session that registers *before* a UI mutation executes,
 /// captures synchronous/async AX notifications (including window create/destroy), and returns
 /// after a brief quiet-settle window without wasting the full `settleMs` cap.
@@ -110,51 +386,100 @@ public final class DarwinSettleSession: PostActionSettleSession, @unchecked Send
         }
     }
 
+    private struct Attachment {
+        let observer: AXObserver
+        let appEl: AXUIElement
+        let source: CFRunLoopSource
+    }
+
+    private struct HubBinding {
+        let handle: DarwinAXObserverHub.Handle
+        let baseSeq: UInt64
+        let baseValueSeq: UInt64
+    }
+
     private let state = State()
-    private let observer: AXObserver
-    private let appEl: AXUIElement
     private let notes: [String]
-    private let source: CFRunLoopSource
-    private let retainedState: Unmanaged<State>
+    private let valueMutationsOnly: Bool
+    private var attachments: [Attachment] = []
+    private var hubBindings: [HubBinding] = []
+    private let retainedState: Unmanaged<State>?
     private let finishLock = NSLock()
     private var finished = false
 
-    public init?(pid: Int32, notifications: [String]? = nil) {
+    public init?(pid: Int32, additionalPids: [Int32] = [], notifications: [String]? = nil, valueMutationsOnly: Bool = false) {
         guard pid > 0, AXIsProcessTrusted() else { return nil }
-        var obsRef: AXObserver?
+        self.valueMutationsOnly = valueMutationsOnly
+
+        var uniquePids: [Int32] = [pid]
+        for extra in additionalPids where extra > 0 && !uniquePids.contains(extra) && uniquePids.count < 3 {
+            uniquePids.append(extra)
+        }
+
+        // Fast zero-IPC path for standard post-action settle via persistent per-PID `DarwinAXObserverHub`.
+        if notifications == nil {
+            var bindings: [HubBinding] = []
+            for targetPid in uniquePids {
+                if let h = DarwinAXObserverHub.shared.acquire(pid: targetPid) {
+                    let s = h.state.snapshot()
+                    bindings.append(HubBinding(handle: h, baseSeq: s.seq, baseValueSeq: s.valueSeq))
+                } else if targetPid == pid {
+                    for b in bindings { b.handle.release() }
+                    return nil
+                }
+            }
+            self.notes = []
+            self.hubBindings = bindings
+            self.retainedState = nil
+            return
+        }
+
+        let noteList = notifications ?? DarwinAXObserverHub.standardNotifications
+        self.notes = noteList
+        let retained = Unmanaged.passRetained(state)
+        self.retainedState = retained
+
         let cb: AXObserverCallback = { _, _, _, refcon in
             guard let refcon = refcon else { return }
             Unmanaged<State>.fromOpaque(refcon).takeUnretainedValue().onEvent()
         }
-        guard AXObserverCreate(pid, cb, &obsRef) == .success, let obs = obsRef else {
-            return nil
-        }
 
-        self.observer = obs
-        let appElement = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(appElement, 0.25)
-        self.appEl = appElement
-        self.notes = notifications ?? [
-            kAXLayoutChangedNotification,
-            kAXValueChangedNotification,
-            kAXFocusedUIElementChangedNotification,
-            kAXTitleChangedNotification,
-            kAXWindowCreatedNotification,
-            kAXUIElementDestroyedNotification
-        ]
-        self.retainedState = Unmanaged.passRetained(state)
-        for n in notes {
-            _ = AXObserverAddNotification(obs, appEl, n as CFString, retainedState.toOpaque())
-        }
-        self.source = AXObserverGetRunLoopSource(obs)
-        if !DarwinAXRunLoop.shared.addSource(source) {
-            // Mark finished BEFORE returning nil so Swift's `deinit -> cancel()` never double-releases `retainedState`.
-            finished = true
-            for n in notes {
-                _ = AXObserverRemoveNotification(obs, appEl, n as CFString)
+        for targetPid in uniquePids {
+            var obsRef: AXObserver?
+            guard AXObserverCreate(targetPid, cb, &obsRef) == .success, let obs = obsRef else {
+                if targetPid == pid {
+                    finished = true
+                    retained.release()
+                    return nil
+                }
+                continue
             }
-            retainedState.release()
-            return nil
+            let appElement = AXUIElementCreateApplication(targetPid)
+            AXUIElementSetMessagingTimeout(appElement, 0.25)
+            for n in noteList {
+                _ = AXObserverAddNotification(obs, appElement, n as CFString, retained.toOpaque())
+            }
+            let src = AXObserverGetRunLoopSource(obs)
+            if DarwinAXRunLoop.shared.addSource(src) {
+                attachments.append(Attachment(observer: obs, appEl: appElement, source: src))
+            } else {
+                for n in noteList {
+                    _ = AXObserverRemoveNotification(obs, appElement, n as CFString)
+                }
+                if targetPid == pid {
+                    // Mark finished BEFORE returning nil so Swift's `deinit -> cancel()` never double-releases `retainedState`.
+                    finished = true
+                    for att in attachments {
+                        DarwinAXRunLoop.shared.removeSource(att.source)
+                        for n in noteList {
+                            _ = AXObserverRemoveNotification(att.observer, att.appEl, n as CFString)
+                        }
+                    }
+                    attachments.removeAll()
+                    retained.release()
+                    return nil
+                }
+            }
         }
     }
 
@@ -162,12 +487,84 @@ public final class DarwinSettleSession: PostActionSettleSession, @unchecked Send
         cancel()
     }
 
+    /// Longest wait for a *first* event before `exitEarlyIfQuiet` gives up; `nil` keeps the full cap
+    /// (Chromium/Electron apply changes asynchronously and may stay silent for a while).
+    public var noEventExitMs: Int? = nil
+
+    /// Whether any observed notification arrived. Only meaningful for sessions created with explicit notifications.
+    public var sawEvents: Bool { state.snapshot().count > 0 }
+
     public func wait(settleMs: Int, quietMs: Int = 40, anchorAtWaitStart: Bool = false) {
+        waitCore(settleMs: settleMs, quietMs: quietMs, anchorAtWaitStart: anchorAtWaitStart, noEventLimitMs: nil)
+    }
+
+    public func wait(settleMs: Int, quietMs: Int, anchorAtWaitStart: Bool, exitEarlyIfQuiet: Bool) {
+        waitCore(settleMs: settleMs, quietMs: quietMs, anchorAtWaitStart: anchorAtWaitStart, noEventLimitMs: exitEarlyIfQuiet ? noEventExitMs : nil)
+    }
+
+    private func waitCore(settleMs: Int, quietMs: Int, anchorAtWaitStart: Bool, noEventLimitMs: Int?) {
         defer { cancel() }
         let clamped = max(20, min(settleMs, 2000))
         let quietSec = Double(max(20, min(quietMs, clamped))) / 1000.0
         let waitStart = Date()
         let deadline = waitStart.addingTimeInterval(Double(clamped) / 1000.0)
+        let firstEventDeadline = noEventLimitMs.map { min(deadline, waitStart.addingTimeInterval(Double($0) / 1000.0)) } ?? deadline
+
+        if !hubBindings.isEmpty {
+            let wakeSem = DispatchSemaphore(value: 0)
+            var registrations: [(DarwinAXObserverHub.PidState, UInt64)] = []
+            registrations.reserveCapacity(hubBindings.count)
+            for b in hubBindings {
+                registrations.append((b.handle.state, b.handle.state.addWaiter(wakeSem)))
+            }
+            defer {
+                for (st, id) in registrations { st.removeWaiter(id) }
+            }
+
+            func hubStats() -> (hasEvents: Bool, latestAt: Date?) {
+                var latest: Date? = nil
+                var any = false
+                for b in hubBindings {
+                    let s = b.handle.state.snapshot()
+                    if valueMutationsOnly {
+                        if s.valueSeq != b.baseValueSeq {
+                            any = true
+                            if let t = s.lastValueEventAt, latest == nil || t > latest! {
+                                latest = t
+                            }
+                        }
+                    } else if s.seq != b.baseSeq {
+                        any = true
+                        if let t = s.lastEventAt, latest == nil || t > latest! {
+                            latest = t
+                        }
+                    }
+                }
+                return (any, latest)
+            }
+
+            var hs = hubStats()
+            while !hs.hasEvents && Date() < firstEventDeadline {
+                let remMs = max(1, Int(firstEventDeadline.timeIntervalSinceNow * 1000.0))
+                _ = wakeSem.wait(timeout: .now() + .milliseconds(remMs))
+                hs = hubStats()
+            }
+            guard hs.hasEvents else { return }
+
+            while Date() < deadline {
+                hs = hubStats()
+                guard let last = hs.latestAt else { break }
+                let anchor = anchorAtWaitStart ? max(waitStart, last) : last
+                let sinceAnchor = Date().timeIntervalSince(anchor)
+                if sinceAnchor >= quietSec { break }
+                let remainingQuiet = quietSec - sinceAnchor
+                let remainingCap = deadline.timeIntervalSinceNow
+                if remainingCap <= 0 { break }
+                let waitMs = max(1, Int(min(remainingQuiet, remainingCap) * 1000.0))
+                _ = wakeSem.wait(timeout: .now() + .milliseconds(waitMs))
+            }
+            return
+        }
 
         var snap = state.snapshot()
         if snap.count == 0 {
@@ -194,15 +591,26 @@ public final class DarwinSettleSession: PostActionSettleSession, @unchecked Send
         finishLock.lock()
         let alreadyFinished = finished
         finished = true
+        let active = attachments
+        attachments.removeAll()
+        let hubs = hubBindings
+        hubBindings.removeAll()
         finishLock.unlock()
         if alreadyFinished { return }
 
-        // Detach RunLoop source first so no callback can fire afterward, then remove notifications off the shared RunLoop.
-        DarwinAXRunLoop.shared.removeSource(source)
-        for n in notes {
-            _ = AXObserverRemoveNotification(observer, appEl, n as CFString)
+        for b in hubs {
+            b.handle.release()
         }
-        retainedState.release()
+        // Detach all RunLoop sources first so no callback can fire afterward, then remove notifications off-RunLoop.
+        for att in active {
+            DarwinAXRunLoop.shared.removeSource(att.source)
+        }
+        for att in active {
+            for n in notes {
+                _ = AXObserverRemoveNotification(att.observer, att.appEl, n as CFString)
+            }
+        }
+        retainedState?.release()
     }
 }
 
@@ -210,13 +618,17 @@ public final class DarwinSettleSession: PostActionSettleSession, @unchecked Send
 public final class DarwinEventWaiter {
     public init() {}
 
-    public func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession? {
-        DarwinSettleSession(pid: target.pid)
+    public func beginPostActionSettle(target: CanonicalTarget, additionalPids: [Int32] = []) -> PostActionSettleSession? {
+        DarwinSettleSession(pid: target.pid, additionalPids: additionalPids)
     }
 
-    public func waitPostActionSettle(target: CanonicalTarget, settleMs: Int) {
+    public func beginHydrationWait(pid: Int32) -> DarwinHydrationWaiter? {
+        DarwinHydrationWaiter(pid: pid)
+    }
+
+    public func waitPostActionSettle(target: CanonicalTarget, settleMs: Int, additionalPids: [Int32] = []) {
         let clamped = max(20, min(settleMs, 2000))
-        if let session = DarwinSettleSession(pid: target.pid) {
+        if let session = DarwinSettleSession(pid: target.pid, additionalPids: additionalPids) {
             session.wait(settleMs: clamped)
         } else {
             Thread.sleep(forTimeInterval: Double(clamped) / 1000.0)
@@ -235,6 +647,7 @@ public final class DarwinEventWaiter {
         until: String,
         timeoutMs: Int,
         stallMs: Int,
+        idleMs: Int? = nil,
         watchFile: String?,
         textNeedle: String?,
         textCheck: () -> Bool,
@@ -304,85 +717,17 @@ public final class DarwinEventWaiter {
             throw DriverError(.permission, "Accessibility permission is not granted for AgentDriver.app.", hint: "Run: agent-driver grant --wait-sec 120")
         }
 
-        final class AxWaitState: @unchecked Sendable {
-            private let lock = NSLock()
-            private var eventsSeen = 0
-            private var lastEventAt: Date
-            private var wakePending = false
-            let wakeSem = DispatchSemaphore(value: 0)
-
-            init(start: Date) { self.lastEventAt = start }
-
-            func onEvent() {
-                lock.lock()
-                eventsSeen += 1
-                lastEventAt = Date()
-                let shouldSignal = !wakePending
-                if shouldSignal { wakePending = true }
-                lock.unlock()
-                if shouldSignal { wakeSem.signal() }
-            }
-
-            func clearWakePending() {
-                lock.lock()
-                wakePending = false
-                lock.unlock()
-            }
-
-            func stats() -> (count: Int, idleSinceLastMs: Int) {
-                lock.lock()
-                let c = eventsSeen
-                let idleMs = Int(Date().timeIntervalSince(lastEventAt) * 1000)
-                lock.unlock()
-                return (c, idleMs)
-            }
+        guard let hubHandle = DarwinAXObserverHub.shared.acquire(pid: target.pid) else {
+            throw DriverError(.actionFailed, "Failed to attach AXObserver for pid \(target.pid).")
         }
+        defer { hubHandle.release() }
 
-        let waitState = AxWaitState(start: start)
-        var observer: AXObserver?
-        let cb: AXObserverCallback = { _, _, _, refcon in
-            guard let refcon = refcon else { return }
-            Unmanaged<AxWaitState>.fromOpaque(refcon).takeUnretainedValue().onEvent()
-        }
-        guard AXObserverCreate(target.pid, cb, &observer) == .success, let obs = observer else {
-            throw DriverError(.actionFailed, "Failed to create AXObserver for pid \(target.pid).")
-        }
+        let baseSeq = hubHandle.state.snapshot().seq
+        let wakeSem = DispatchSemaphore(value: 0)
+        let waiterId = hubHandle.state.addWaiter(wakeSem)
+        defer { hubHandle.state.removeWaiter(waiterId) }
 
-        let appEl = AXUIElementCreateApplication(target.pid)
-        AXUIElementSetMessagingTimeout(appEl, 0.25)
-        let notes = [
-            kAXValueChangedNotification,
-            kAXLayoutChangedNotification,
-            kAXUIElementDestroyedNotification,
-            kAXWindowCreatedNotification,
-            kAXFocusedUIElementChangedNotification,
-            kAXTitleChangedNotification,
-            "AXLoadComplete",
-            "AXChildrenChanged",
-            "AXLiveRegionChanged"
-        ]
-        let retainedState = Unmanaged.passRetained(waitState)
-        for n in notes {
-            _ = AXObserverAddNotification(obs, appEl, n as CFString, retainedState.toOpaque())
-        }
-
-        let src = AXObserverGetRunLoopSource(obs)
-        guard DarwinAXRunLoop.shared.addSource(src) else {
-            for n in notes {
-                _ = AXObserverRemoveNotification(obs, appEl, n as CFString)
-            }
-            retainedState.release()
-            throw DriverError(.actionFailed, "Failed to attach AXObserver to persistent RunLoop for pid \(target.pid).")
-        }
-        defer {
-            DarwinAXRunLoop.shared.removeSource(src)
-            for n in notes {
-                _ = AXObserverRemoveNotification(obs, appEl, n as CFString)
-            }
-            retainedState.release()
-        }
-
-        let idleQuietMs = stallMs > 0 ? min(stallMs, 500) : 500
+        let idleQuietMs = max(100, min(idleMs ?? (stallMs > 0 ? min(stallMs, 500) : 500), 30000))
         var lastTextCheckAt = Date.distantPast
 
         if let needle = textNeedle, !needle.isEmpty {
@@ -396,10 +741,12 @@ public final class DarwinEventWaiter {
             if cancelFlag() {
                 throw DriverError(.actionFailed, "Wait cancelled by kill_switch or daemon shutdown.")
             }
-            _ = waitState.wakeSem.wait(timeout: .now() + .milliseconds(100))
-            waitState.clearWakePending()
+            _ = wakeSem.wait(timeout: .now() + .milliseconds(100))
 
-            let (count, idleSinceLastMs) = waitState.stats()
+            let snap = hubHandle.state.snapshot()
+            let count = Int(snap.seq &- baseSeq)
+            let lastAt = (count > 0 ? (snap.lastEventAt ?? start) : start)
+            let idleSinceLastMs = max(0, Int(Date().timeIntervalSince(lastAt) * 1000))
 
             if normUntil == "ax_change" && count > 0 {
                 return WaitResult(matched: true, until: "ax_change", elapsedMs: Int(Date().timeIntervalSince(start) * 1000), eventsSeen: count, lastActivityAt: JsonCodec.isoNow())

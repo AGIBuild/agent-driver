@@ -70,9 +70,11 @@ public final class CliClient {
         commands["menu"] = { [unowned self] in self.cmdMenu() }
         commands["act"] = { [unowned self] in self.cmdAct() }
         commands["input"] = { [unowned self] in self.cmdInput() }
+        commands["batch"] = { [unowned self] in self.cmdBatch() }
         commands["wait"] = { [unowned self] in self.cmdWait() }
         commands["adapter"] = { [unowned self] in self.cmdAdapter() }
         commands["vision"] = { [unowned self] in self.cmdVision() }
+        commands["pipe"] = { [unowned self] in self.cmdPipe() }
         commands["schema"] = { [unowned self] in self.cmdSchema() }
     }
 
@@ -357,6 +359,10 @@ public final class CliClient {
         if let br = cliArgs.intValue("--base-rev") { params["base_rev"] = br }
         if cliArgs.hasFlag("--diff") { params["diff"] = true }
         if let q = cliArgs.value("--query") { params["query"] = q }
+        if let rawRoles = cliArgs.value("--role") {
+            let roles = rawRoles.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+            if !roles.isEmpty { params["roles"] = roles }
+        }
         if let mn = cliArgs.intValue("--max-nodes") { params["max_nodes"] = mn }
         if let vb = cliArgs.intValue("--visit-budget") { params["visit_budget"] = vb }
         if let md = cliArgs.intValue("--max-depth") { params["max_depth"] = md }
@@ -391,8 +397,24 @@ public final class CliClient {
             return fail(.config, error.localizedDescription)
         }
         let op = normalizedEnumValue("--op") ?? (resolvedVal != nil ? "set_value" : "press")
+        if let rawMatch = cliArgs.value("--match") {
+            guard cliArgs.value("--ref") == nil, cliArgs.intValue("--rev") == nil else {
+                return fail(.config, "act takes either --match or --rev/--ref, not both.")
+            }
+            guard let data = rawMatch.data(using: .utf8), let match = JsonCodec.parseDict(data) else {
+                return fail(.config, "Invalid JSON object for --match.", hint: "Example: --match '{\"role\":\"btn\",\"label\":\"Send\"}'")
+            }
+            var step: [String: Any] = ["cmd": "act", "match": match, "op": op]
+            if let val = resolvedVal { step["value"] = val }
+            if let t = cliArgs.intValue("--timeout-ms") { step["timeout_ms"] = t }
+            var params: [String: Any] = ["target": target, "steps": [step], "return_diff": !cliArgs.hasFlag("--no-diff")]
+            if let sm = cliArgs.intValue("--settle-ms") { params["settle_ms"] = sm }
+            cliArgs.attachCommonParams(&params)
+            let timeoutMs = max(15000, (cliArgs.intValue("--timeout-ms") ?? 0) + 10000)
+            return invokeRpc("ui.batch", params: params, timeoutMs: min(120000, timeoutMs))
+        }
         guard let rev = cliArgs.intValue("--rev"), let ref = cliArgs.value("--ref") else {
-            return fail(.config, "act requires --rev <n> --ref <@eN> (default --op: press, or set_value when --value is set).")
+            return fail(.config, "act requires --rev <n> --ref <@eN>, or --match <json> (default --op: press, or set_value when --value is set).")
         }
         var params: [String: Any] = ["target": target, "rev": rev, "ref": ref, "op": op, "return_diff": !cliArgs.hasFlag("--no-diff")]
         if let val = resolvedVal { params["value"] = val }
@@ -458,6 +480,52 @@ public final class CliClient {
         return invokeRpc("ui.input", params: params, timeoutMs: rpcTimeout)
     }
 
+    private func cmdBatch() -> Int32 {
+        if let rc = validate("batch") { return rc }
+        guard let target = cliArgs.targetDict() else {
+            return fail(.config, "batch requires --app <name|bundle_id> or --pid <pid>.", hint: "Run 'agent-driver batch --help' for usage.")
+        }
+        let rawSteps: String
+        if let inline = cliArgs.value("--steps-json") {
+            rawSteps = inline
+        } else {
+            do {
+                guard let fromFile = try cliArgs.resolveValueArg(), !fromFile.isEmpty else {
+                    return fail(.config, "batch requires --steps-json <json> or --value-file <path>.", hint: "Example: --steps-json '[{\"cmd\":\"input\",\"op\":\"hotkey\",\"keys\":\"cmd+shift+g\"}]'")
+                }
+                rawSteps = fromFile
+            } catch let derr as DriverError {
+                emit(derr.toCliEnvelope())
+                return derr.errorClass.exitCode.rawValue
+            } catch {
+                return fail(.config, error.localizedDescription)
+            }
+        }
+        guard let data = rawSteps.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data),
+              let steps = parsed as? [Any] else {
+            return fail(.config, "Invalid JSON array for --steps-json (expected [{cmd, ...}, ...]).")
+        }
+        var params: [String: Any] = [
+            "target": target,
+            "steps": steps,
+            "return_diff": !cliArgs.hasFlag("--no-diff")
+        ]
+        if let rev = cliArgs.intValue("--rev") { params["rev"] = rev }
+        if let sm = cliArgs.intValue("--settle-ms") { params["settle_ms"] = sm }
+        cliArgs.attachCommonParams(&params)
+
+        var estMs = 15000
+        for item in steps {
+            if let s = item as? [String: Any] {
+                estMs += (s["timeout_ms"] as? NSNumber)?.intValue ?? 0
+                estMs += (s["duration_ms"] as? NSNumber)?.intValue ?? 0
+                estMs += (s["ms"] as? NSNumber)?.intValue ?? 0
+            }
+        }
+        return invokeRpc("ui.batch", params: params, timeoutMs: min(120000, max(15000, estMs + 5000)))
+    }
+
     private func cmdWait() -> Int32 {
         if let rc = validate("wait") { return rc }
         let watchFile = cliArgs.value("--watch-file")
@@ -479,6 +547,7 @@ public final class CliClient {
         var params: [String: Any] = ["until": until, "timeout_ms": timeoutMs]
         if let stallMs = cliArgs.intValue("--stall-ms") { params["stall_ms"] = stallMs }
         if let idleMs = waitIdleMs { params["idle_ms"] = idleMs }
+        if cliArgs.hasFlag("--return-diff") { params["return_diff"] = true }
         if let target = target { params["target"] = target }
         if let wf = watchFile { params["watch_file"] = wf }
         if let txt = waitText { params["text"] = txt }
@@ -528,7 +597,7 @@ public final class CliClient {
         }
         if let spec = CommandSpec.byName["vision"] {
             let captureFlags: Set<String> = ["--format", "--out", "--max-dim"]
-            let ocrFlags: Set<String> = ["--lang", "--min-confidence", "--keep-image", "--query", "--offset", "--max-blocks", "--max-chars"]
+            let ocrFlags: Set<String> = ["--lang", "--min-confidence", "--keep-image", "--query", "--offset", "--max-blocks", "--max-chars", "--include-blocks", "--fast"]
             let activeFlags = (action == "capture") ? captureFlags : ocrFlags
             do {
                 try cliArgs.validateFlags(
@@ -560,7 +629,12 @@ public final class CliClient {
             cliArgs.attachCommonParams(&params)
             return invokeRpc("vision.capture", params: params, timeoutMs: 15000)
         case "ocr":
-            var params: [String: Any] = ["target": target, "keep_image": cliArgs.hasFlag("--keep-image")]
+            var params: [String: Any] = [
+                "target": target,
+                "keep_image": cliArgs.hasFlag("--keep-image"),
+                "include_blocks": cliArgs.hasFlag("--include-blocks"),
+                "fast": cliArgs.hasFlag("--fast")
+            ]
             if let langs = cliArgs.value("--lang") {
                 params["languages"] = langs.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
             }
@@ -574,6 +648,93 @@ public final class CliClient {
         default:
             return fail(.config, "Unknown vision action '\(action)'. Expected capture|ocr.")
         }
+    }
+
+    /// Persistent NDJSON streaming CLI transport over a single Unix socket (~0.15ms/RPC overhead, zero fork/exec).
+    /// Reads one JSON object per stdin line: `{"id":1,"method":"ui.snapshot","params":{...},"timeout_ms":10000}`.
+    private func cmdPipe() -> Int32 {
+        if let rc = validate("pipe") { return rc }
+        var fd: Int32
+        do {
+            fd = try transport.connectOrStart(forceRestart: cliArgs.hasFlag("--force-restart"))
+        } catch let derr as DriverError {
+            emit(derr.toCliEnvelope())
+            return derr.errorClass.exitCode.rawValue
+        } catch {
+            return fail(.driverUnavailable, error.localizedDescription)
+        }
+        defer { if fd >= 0 { Darwin.close(fd) } }
+
+        let readOnlyMethods: Set<String> = [
+            "system.ping", "os.apps", "os.windows", "ui.snapshot", "ui.wait", "adapter.list", "vision.capture", "vision.ocr"
+        ]
+        while let rawLine = readLine(strippingNewline: true) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            guard let data = trimmed.data(using: .utf8),
+                  let req = JsonCodec.parseDict(data),
+                  let method = req["method"] as? String, !method.isEmpty else {
+                emit(["ok": false, "error_class": "config", "code": ErrorClass.config.rpcCode, "message": "Invalid NDJSON request; expected {\"method\":\"...\",\"params\":{...}}."])
+                fflush(stdout)
+                continue
+            }
+            if method == "quit" || method == "exit" { break }
+            let reqId = req["id"]
+            var params = (req["params"] as? [String: Any]) ?? [:]
+            if params["caller_env_hints"] == nil {
+                cliArgs.attachCommonParams(&params)
+            }
+            let timeoutMs = (req["timeout_ms"] as? NSNumber)?.intValue ?? 15000
+            let isReadOnly = readOnlyMethods.contains(method)
+                || (method == "ui.act" && ((params["op"] as? String)?.lowercased() == "read"))
+
+            func emitPipe(_ dict: [String: Any]) {
+                var out = dict
+                if let rid = reqId, out["id"] == nil { out["id"] = rid }
+                print(JsonCodec.serialize(out, pretty: false))
+                fflush(stdout)
+            }
+
+            do {
+                let resp: [String: Any]
+                do {
+                    resp = try transport.callOnSocket(fd: fd, method: method, params: params, timeoutMs: timeoutMs)
+                } catch let err as DriverError where err.errorClass == .driverUnavailable && isReadOnly {
+                    Darwin.close(fd)
+                    fd = try transport.connectOrStart(forceRestart: false)
+                    resp = try transport.callOnSocket(fd: fd, method: method, params: params, timeoutMs: timeoutMs)
+                }
+                if let result = resp["result"] as? [String: Any] {
+                    emitPipe(result)
+                } else if let err = resp["error"] as? [String: Any] {
+                    let errData = (err["data"] as? [String: Any]) ?? [:]
+                    var flat: [String: Any] = [
+                        "ok": false,
+                        "error_class": (errData["error_class"] as? String) ?? "action_failed",
+                        "code": (err["code"] as? Int) ?? -32011,
+                        "message": (err["message"] as? String) ?? "Unknown RPC error"
+                    ]
+                    for (k, v) in errData where k != "exit_code" && flat[k] == nil { flat[k] = v }
+                    emitPipe(flat)
+                } else {
+                    emitPipe(["ok": false, "error_class": "driver_unavailable", "code": ErrorClass.driverUnavailable.rpcCode, "message": "Empty RPC response."])
+                }
+            } catch let derr as DriverError {
+                emitPipe(derr.toCliEnvelope())
+                if derr.errorClass == .driverUnavailable {
+                    Darwin.close(fd)
+                    fd = -1
+                    if let reopened = try? transport.connectOrStart(forceRestart: false) {
+                        fd = reopened
+                    } else {
+                        return ExitCode.error.rawValue
+                    }
+                }
+            } catch {
+                emitPipe(["ok": false, "error_class": "driver_unavailable", "code": ErrorClass.driverUnavailable.rpcCode, "message": error.localizedDescription])
+            }
+        }
+        return ExitCode.ok.rawValue
     }
 
     // MARK: - Envelope Rendering
@@ -632,36 +793,7 @@ public final class CliClient {
     }
 
     private func printHelp() {
-        print("""
-        agent-driver \(BuildInfo.driverVersion) (protocol v\(BuildInfo.protocolVersion), macOS arm64)
-
-        Commands (run 'agent-driver <command> --help' or 'agent-driver schema [command]' for full options):
-          doctor                                    Health, codesign & TCC check (ensures latest daemon)
-          grant [--wait-sec 120] [--with-vision]    Guided Accessibility + Input Monitoring (+ opt-in Vision) consent
-          daemon <status|stop|restart>              Inspect or stop/restart the background daemon (stop is idempotent)
-          apps [--all]                              List running GUI applications
-          app --app <name|id> --op <op> [--force]   launch|activate|hide|unhide|quit
-          windows [--app <name|id>]                 List windows with geometry, AX titles & occlusion
-          window --app <name|id> --op <op> [--window-id N] [--rect=x,y,w,h]
-                                                    focus|raise|move|resize|minimize|unminimize|close
-          snapshot --app <name|id> [--window-id N] [--diff] [--scope @eN --offset N] [--query Q]
-                                                    Capture compact @eN semantic tree or incremental diff
-          menu --app <name|id> --path <M> <Item>    Invoke macOS Menu Bar item directly (works on 0-window apps)
-          act --app <name|id> --rev N --ref @eN --op <op> [--value V|-]
-                                                    press|toggle|select|focus|set_value|read|scroll_to_visible|increment|decrement|confirm|show_menu|click|double_click|right_click
-          input --app <name|id> --op <op> [--text T|--keys K|--x X --y Y] [--return-diff] [--idempotency-key K]
-                                                    type (background post_to_pid)|paste (clipboard+focus guard)|hotkey|key_press|click_xy|drag_xy|scroll_xy|release_all
-          wait [--app <name|id>] --until <cond> [--watch-file P] [--text T]
-                                                    Event-driven wait: ax_change|idle|text|file_change (AXObserver + kqueue)
-          adapter <list|exec --name N [--app A]>    Run allowlisted Phase 2 in-process adapters (workspace.summary, ide.probe)
-          vision <capture|ocr> --app <name|id> [--out P]
-                                                    Opt-in Phase 3 local ScreenCaptureKit + Vision OCR (@oN)
-          kill-switch                               Emergency stop waits & release all held keys
-          schema [command]                          Emit machine-readable JSON schema of CLI commands & options
-
-        Common flags: --pretty | --compact | --window-id <id> | --idempotency-key <key> | --allow-self-control | --ignore-human-idle
-        Exit codes: 0=ok, 1=error, 2=timeout/stalled, 3=circuit_breaker, 4=interactive_blocker, 5=human_override
-        """)
+        print(CommandSpec.renderTopLevelHelp())
     }
 
     public static func subcommandHelpText(for subcmd: String) -> String? {

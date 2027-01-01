@@ -173,9 +173,12 @@ public struct CommandSpec {
             if includeCommon { inherits.append("guard") }
             var d: [String: Any] = [
                 "name": name,
-                "usage": usage,
                 "summary": summary
             ]
+            // Only emit usage for subcommand-dispatched verbs where positional syntax matters; flag-only verbs are fully described by `options`.
+            if ["daemon", "adapter", "vision", "schema"].contains(name) {
+                d["usage"] = usage
+            }
             if !compactOpts.isEmpty { d["options"] = compactOpts }
             if !inherits.isEmpty { d["inherits"] = inherits }
             return d
@@ -235,12 +238,12 @@ public struct CommandSpec {
     public static let catalog: [CommandSpec] = [
         CommandSpec(
             name: "doctor",
-            usage: "agent-driver doctor [--pretty]",
+            usage: "agent-driver doctor",
             summary: "Health, codesign & TCC check (ensures latest daemon is running to probe live TCC status)."
         ),
         CommandSpec(
             name: "grant",
-            usage: "agent-driver grant [--wait-sec 120] [--with-vision] [--pretty]",
+            usage: "agent-driver grant [--wait-sec 120] [--with-vision]",
             summary: "Guided Accessibility + Input Monitoring (+ opt-in Vision Screen Recording) consent flow.",
             options: [
                 OptionSpec("--wait-sec", kind: .value, valueType: .int, placeholder: "<n>", description: "Seconds to wait for TCC approval (default: 120)"),
@@ -249,12 +252,12 @@ public struct CommandSpec {
         ),
         CommandSpec(
             name: "daemon",
-            usage: "agent-driver daemon <status|stop|restart> [--pretty]",
+            usage: "agent-driver daemon <status|stop|restart>",
             summary: "Inspect or stop/restart the background daemon (stop is idempotent when already stopped)."
         ),
         CommandSpec(
             name: "apps",
-            usage: "agent-driver apps [--all] [--pretty]",
+            usage: "agent-driver apps [--all]",
             summary: "List running GUI applications.",
             options: [
                 OptionSpec("--all", kind: .bool, description: "Include background daemons (verbose; omit for GUI apps)")
@@ -273,7 +276,7 @@ public struct CommandSpec {
         ),
         CommandSpec(
             name: "windows",
-            usage: "agent-driver windows [--app <name|id>] [--pretty]",
+            usage: "agent-driver windows [--app <name|id>]",
             summary: "List visible windows with multi-display bounds, display_id, state & 20x20 occlusion_ratio.",
             includeTarget: true,
             notes: ["Enriches window titles via Accessibility even without Screen Recording TCC."]
@@ -300,9 +303,10 @@ public struct CommandSpec {
                 OptionSpec("--base-rev", kind: .value, valueType: .int, placeholder: "<n>", description: "Explicit base revision for diff"),
                 OptionSpec("--scope", kind: .value, placeholder: "<scope>", description: "window (default) | web | focused | menubar | @eN (container pagination)"),
                 OptionSpec("--offset", kind: .value, valueType: .int, placeholder: "<n>", description: "Child offset when paginating a container with --scope @eN"),
-                OptionSpec("--query", kind: .value, placeholder: "<text>", description: "Filter nodes matching label/value/role substring"),
+                OptionSpec("--query", kind: .value, placeholder: "<text>", description: "Unpaginated filter matching label/value/role substring"),
+                OptionSpec("--role", kind: .value, placeholder: "<csv>", description: "Unpaginated filter by short roles (e.g. btn,tf,ta)"),
                 OptionSpec("--max-nodes", kind: .value, valueType: .int, placeholder: "<n>", description: "Max @eN refs emitted (default: 250)"),
-                OptionSpec("--max-chars", kind: .value, valueType: .int, placeholder: "<n>", description: "Max tree char budget (default: 6800)"),
+                OptionSpec("--max-chars", kind: .value, valueType: .int, placeholder: "<n>", description: "Max tree char budget 512..7200 (default: 6800)"),
                 OptionSpec("--max-val-chars", kind: .value, valueType: .int, placeholder: "<n>", description: "Max value snippet length per node (default: 120)"),
                 OptionSpec("--max-depth", kind: .value, valueType: .int, placeholder: "<n>", description: "Max AX traversal depth (default: 64)"),
                 OptionSpec("--visit-budget", kind: .value, valueType: .int, placeholder: "<n>", description: "Max AX nodes visited (default: 12000)"),
@@ -326,11 +330,13 @@ public struct CommandSpec {
         ),
         CommandSpec(
             name: "act",
-            usage: "agent-driver act --app <name|id> [--window-id N] --rev N --ref @eN --op <op> [--value V|-]",
-            summary: "Execute semantic action or untruncated read on a stable @eN ref with live role verification.",
+            usage: "agent-driver act --app <name|id> [--window-id N] (--rev N --ref @eN | --match JSON) [--op <op>] [--value V|-]",
+            summary: "Semantic action or untruncated read on an @eN ref, or on a unique --match without a snapshot.",
             options: [
                 OptionSpec("--rev", kind: .value, valueType: .int, placeholder: "<n>", description: "Expected snapshot revision (stale_ref returns refreshed rev + tree)"),
                 OptionSpec("--ref", kind: .value, placeholder: "<@eN>", description: "Target element ref from snapshot"),
+                OptionSpec("--match", kind: .value, placeholder: "<json>", description: "{role,label,contains?,in_sheet?}: act on the single matching element"),
+                OptionSpec("--timeout-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "With --match, wait up to n ms for it to appear (default: 1000)"),
                 OptionSpec("--op", kind: .value, placeholder: "<op>", description: "Semantic operation", enumValues: ["press", "toggle", "select", "focus", "set_value", "read", "scroll_to_visible", "increment", "decrement", "confirm", "show_menu", "click", "double_click", "right_click"]),
                 OptionSpec("--value", kind: .value, placeholder: "<val|->", description: "Value for set_value ('-' reads UTF-8 from stdin)"),
                 OptionSpec("--value-file", kind: .value, placeholder: "<path>", description: "Read value payload from file"),
@@ -341,7 +347,8 @@ public struct CommandSpec {
             includeCommon: true,
             notes: [
                 "'--op read' returns full untruncated element value/attributes (read-only; secure fields remain [REDACTED]).",
-                "If an action closes the targeted window/dialog, returns action_ok=true, diff_status=\"window_closed\" (do NOT retry)."
+                "If an action closes the targeted window/dialog, returns action_ok=true, diff_status=\"window_closed\" (do NOT retry).",
+                "--match returns the batch shape: step_results[0] (with value for read) plus the diff. 2+ matches fail closed."
             ]
         ),
         CommandSpec(
@@ -379,16 +386,37 @@ public struct CommandSpec {
             ]
         ),
         CommandSpec(
+            name: "batch",
+            usage: "agent-driver batch --app <name|id> [--rev N] --steps-json <json> [--no-diff]",
+            summary: "Run 1..20 deterministic act/input/menu/window/wait/sleep steps fail-fast with one final diff.",
+            options: [
+                OptionSpec("--rev", kind: .value, valueType: .int, placeholder: "<n>", description: "Snapshot rev (required for act ref; optional when using act match)"),
+                OptionSpec("--steps-json", kind: .value, placeholder: "<json>", description: "JSON array of {cmd:act|input|menu|window|wait|sleep,...} steps"),
+                OptionSpec("--value-file", kind: .value, placeholder: "<path>", description: "Read steps JSON array from file"),
+                OptionSpec("--no-diff", kind: .bool, description: "Skip final post-batch diff"),
+                OptionSpec("--settle-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Final AX settle cap in ms (default: 200)")
+            ],
+            includeTarget: true,
+            includeCommon: true,
+            notes: [
+                "Fails fast on first error or stale_ref (reporting failed_step/completed_steps), short-circuits if window closes, and supports --idempotency-key.",
+                "Steps: {cmd:act,match|ref,op,value?,timeout_ms?} {cmd:input,op,text|keys|x,y} {cmd:menu,path:[..]} {cmd:window,op} {cmd:wait,until,text?} {cmd:sleep,ms}.",
+                "act match:{role,label,contains?,in_sheet?} is strict-unique and waits up to timeout_ms (default 1000) to appear, so no sleep is needed before it.",
+                "act op=read returns value in step_results. A menu that opens a window retargets later steps to it. Prior app focus is restored at the end."
+            ]
+        ),
+        CommandSpec(
             name: "wait",
-            usage: "agent-driver wait [--app <name|id>] [--window-id N] --until <cond> [options]",
+            usage: "agent-driver wait [--app <name|id>] [--window-id N] --until <cond> [--return-diff] [options]",
             summary: "Event-driven wait via AXObserver, kqueue file watch, or human HID idle.",
             options: [
-                OptionSpec("--until", kind: .value, placeholder: "<cond>", description: "Wait condition", enumValues: ["ax_change", "idle", "text", "file_change", "human_idle"], enumAliases: ["ax_changed", "text_appears", "file_changed"]),
+                OptionSpec("--until", kind: .value, placeholder: "<cond>", description: "Wait condition", enumValues: ["ax_change", "idle", "text", "file_change", "human_idle", "window"], enumAliases: ["ax_changed", "text_appears", "file_changed", "window_opened"]),
                 OptionSpec("--watch-file", kind: .value, placeholder: "<path>", description: "File path to watch via kqueue (--app optional)"),
                 OptionSpec("--text", kind: .value, placeholder: "<substr>", description: "Substring to wait for in AX tree (--until text)"),
-                OptionSpec("--idle-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Required human idle ms for --until human_idle (default: 3000)"),
+                OptionSpec("--idle-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Quiet ms for idle/human_idle (default: 500/3000)"),
                 OptionSpec("--timeout-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Max wait duration in ms (default: 10000)"),
-                OptionSpec("--stall-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Stall threshold in ms (default: 5000 for idle; off for text unless set)")
+                OptionSpec("--stall-ms", kind: .value, valueType: .int, placeholder: "<n>", description: "Optional stall threshold in ms (off unless explicitly set)"),
+                OptionSpec("--return-diff", kind: .bool, description: "Attach fresh rev + incremental diff on match (saves a follow-up snapshot)")
             ],
             includeTarget: true,
             includeCommon: true,
@@ -419,24 +447,67 @@ public struct CommandSpec {
                 OptionSpec("--query", kind: .value, placeholder: "<text>", description: "[ocr] Filter OCR blocks matching text substring"),
                 OptionSpec("--offset", kind: .value, valueType: .int, placeholder: "<n>", description: "[ocr] Block offset for pagination (default: 0)"),
                 OptionSpec("--max-blocks", kind: .value, valueType: .int, placeholder: "<n>", description: "[ocr] Max OCR blocks emitted (default: 80)"),
-                OptionSpec("--max-chars", kind: .value, valueType: .int, placeholder: "<n>", description: "[ocr] Max OCR response char budget (default: 6800)")
+                OptionSpec("--max-chars", kind: .value, valueType: .int, placeholder: "<n>", description: "[ocr] Max OCR response char budget (default: 6800)"),
+                OptionSpec("--include-blocks", kind: .bool, description: "[ocr] Also include structured JSON blocks array alongside compact tree"),
+                OptionSpec("--fast", kind: .bool, description: "[ocr] Use fast Vision recognition (~4x faster)")
             ],
             includeTarget: true,
             includeCommon: true
         ),
         CommandSpec(
+            name: "pipe",
+            usage: "agent-driver pipe",
+            summary: "Persistent NDJSON stdio streaming RPC over one socket (~0.15ms/RPC)."
+        ),
+        CommandSpec(
             name: "kill-switch",
-            usage: "agent-driver kill-switch [--pretty]",
+            usage: "agent-driver kill-switch",
             summary: "Emergency stop: cancels in-flight waits and releases all held keyboard/mouse inputs."
         ),
         CommandSpec(
             name: "schema",
-            usage: "agent-driver schema [subcommand] [--pretty]",
+            usage: "agent-driver schema [subcommand]",
             summary: "Emit machine-readable JSON schema of CLI commands, options, exit codes & error codes."
         )
     ]
 
     public static let byName: [String: CommandSpec] = Dictionary(uniqueKeysWithValues: catalog.map { ($0.name, $0) })
+
+    /// Renders compact top-level `--help` directly from `CommandSpec.catalog` (single source of truth, zero drift).
+    public static func renderTopLevelHelp() -> String {
+        var lines: [String] = [
+            "agent-driver \(BuildInfo.driverVersion) (protocol v\(BuildInfo.protocolVersion), macOS arm64)",
+            "",
+            "Commands (run 'agent-driver <command> --help' or 'agent-driver schema [command]' for full options):"
+        ]
+        for spec in catalog {
+            let shortUsage = spec.usage.hasPrefix("agent-driver ")
+                ? String(spec.usage.dropFirst("agent-driver ".count))
+                : spec.usage
+            let summaryLine: String = {
+                if let opOpt = spec.options.first(where: { $0.flag == "--op" }),
+                   let vals = opOpt.enumValues, !vals.isEmpty {
+                    return "\(spec.summary) [\(vals.joined(separator: "|"))]"
+                }
+                if let untilOpt = spec.options.first(where: { $0.flag == "--until" }),
+                   let vals = untilOpt.enumValues, !vals.isEmpty {
+                    return "\(spec.summary) [\(vals.joined(separator: "|"))]"
+                }
+                return spec.summary
+            }()
+            if shortUsage.count <= 40 {
+                let pad = String(repeating: " ", count: 42 - shortUsage.count)
+                lines.append("  \(shortUsage)\(pad)\(summaryLine)")
+            } else {
+                lines.append("  \(shortUsage)")
+                lines.append("                                            \(summaryLine)")
+            }
+        }
+        lines.append("")
+        lines.append("Common flags: --app @frontmost | --window-id <id> (standalone) | --compact (default) | --idempotency-key <key> | --allow-self-control | --ignore-human-idle")
+        lines.append("Exit codes: 0=ok, 1=error, 2=timeout/stalled, 3=circuit_breaker, 4=interactive_blocker, 5=human_override")
+        return lines.joined(separator: "\n")
+    }
 
     public static func fullSchemaDict() -> [String: Any] {
         var errorCodes: [String: String] = [:]
@@ -451,8 +522,8 @@ public struct CommandSpec {
             "ok": true,
             "driver_version": BuildInfo.driverVersion,
             "protocol_version": BuildInfo.protocolVersion,
-            "detail_hint": "Run 'agent-driver schema <command>' for per-option descriptions, notes & examples.",
-            "global_flags": ["--pretty", "--compact", "--force-restart", "--help", "-h"],
+            "detail_hint": "Run 'agent-driver schema <command>' for per-option descriptions, notes & examples. Compact JSON is default; omit --pretty to save context budget.",
+            "global_flags": ["--compact", "--pretty", "--force-restart", "--help", "-h"],
             "exit_codes": [
                 "0": "ok",
                 "1": "error",

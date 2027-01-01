@@ -308,6 +308,15 @@ final class CoreConformanceTests: XCTestCase {
         XCTAssertEqual(CliClient(args: ["agent-driver", "schema", "wait"], driver: driver).run(), ExitCode.ok.rawValue)
         XCTAssertNotNil(CommandSpec.byName["schema"])
         XCTAssertNotNil(CommandSpec.byName["act"]?.renderHelp().contains("scroll_to_visible"))
+        let topHelp = CommandSpec.renderTopLevelHelp()
+        XCTAssertLessThanOrEqual(topHelp.count, 5000, "Generated top-level --help must stay compact")
+        for spec in CommandSpec.catalog {
+            XCTAssertTrue(topHelp.contains("  \(spec.name)"), "Top-level --help must list command '\(spec.name)'")
+        }
+        XCTAssertTrue(topHelp.contains("web.probe"))
+        XCTAssertTrue(topHelp.contains("draw_path"))
+        XCTAssertTrue(topHelp.contains("human_idle"))
+        XCTAssertTrue(topHelp.contains("pipe"))
 
         // Compact full schema deduplicates shared target/guard options and includes error_codes
         let fullSchema = CommandSpec.fullSchemaDict()
@@ -735,19 +744,38 @@ final class CoreConformanceTests: XCTestCase {
         ], peerPid: 1)
         XCTAssertEqual(driver.lastWaitStallMs, 4000)
 
-        // wait --until idle keeps default stall_ms = 5000.
+        // wait --until idle defaults stall_ms to 0 (no false 5s stall during silent thinking),
+        // forwards --idle-ms, and preserves explicit --stall-ms when requested.
         _ = router.handle(reqId: "wt3", method: "ui.wait", params: [
-            "target": ["app": "MockApp"], "until": "idle", "timeout_ms": 10000
+            "target": ["app": "MockApp"], "until": "idle", "idle_ms": 2500, "timeout_ms": 45000
+        ], peerPid: 1)
+        XCTAssertEqual(driver.lastWaitStallMs, 0)
+        XCTAssertEqual(driver.lastWaitIdleMs, 2500)
+
+        _ = router.handle(reqId: "wt4", method: "ui.wait", params: [
+            "target": ["app": "MockApp"], "until": "idle", "stall_ms": 5000, "timeout_ms": 10000
         ], peerPid: 1)
         XCTAssertEqual(driver.lastWaitStallMs, 5000)
 
-        // vision.ocr forwards budget/pagination params and rejects cross-action --query on vision capture.
+        // wait --return-diff attaches fresh rev + tree/diff directly in one turn
+        let (waitDiffResp, _) = router.handle(reqId: "wt5", method: "ui.wait", params: [
+            "target": ["app": "MockApp"], "until": "text", "text": "READY", "return_diff": true
+        ], peerPid: 1)
+        let waitDiffRes = waitDiffResp["result"] as? [String: Any]
+        XCTAssertEqual(waitDiffRes?["matched"] as? Bool, true)
+        XCTAssertEqual(waitDiffRes?["diff_status"] as? String, "ok")
+        XCTAssertNotNil(waitDiffRes?["tree"] as? String)
+        XCTAssertEqual(waitDiffRes?["rev"] as? Int, 1)
+
+        // vision.ocr forwards budget/pagination params, omits blocks when include_blocks=false, and rejects --query on capture.
         let (ocrResp, _) = router.handle(reqId: "vo1", method: "vision.ocr", params: [
-            "target": ["app": "MockApp"], "query": "Sub", "offset": 2, "max_blocks": 25, "max_chars": 4000
+            "target": ["app": "MockApp"], "query": "Sub", "offset": 2, "max_blocks": 25, "max_chars": 4000, "include_blocks": false
         ], peerPid: 1)
         let ocrRes = ocrResp["result"] as? [String: Any]
         XCTAssertEqual(ocrRes?["total_count"] as? Int, 1)
         XCTAssertEqual(ocrRes?["truncated"] as? Bool, false)
+        XCTAssertNil(ocrRes?["blocks"], "include_blocks=false must omit redundant JSON blocks array")
+        XCTAssertEqual(driver.lastOcrIncludeBlocks, false)
         XCTAssertEqual(driver.lastOcrQuery, "Sub")
         XCTAssertEqual(driver.lastOcrOffset, 2)
         XCTAssertEqual(driver.lastOcrMaxBlocks, 25)
@@ -757,5 +785,283 @@ final class CoreConformanceTests: XCTestCase {
             CliClient(args: ["agent-driver", "vision", "capture", "--app", "MockApp", "--query", "foo"], driver: driver).run(),
             ExitCode.error.rawValue
         )
+    }
+
+    func testSnapshotPrunesRedundantChildTextAndRouterClampsMaxChars() {
+        let engine = SnapshotEngine()
+        let target = CanonicalTarget(bundleId: "com.openai.codex", name: "ChatGPT", appPath: "", pid: 10, windowId: 20, windowTitle: "ChatGPT")
+        let root = SemanticNode(stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "ChatGPT", isContainer: true, children: [
+            SemanticNode(stableKey: "h1", rawRole: "AXHeading", shortRole: "heading", label: "Projects", value: "2", children: [
+                SemanticNode(stableKey: "h1_t", rawRole: "AXStaticText", shortRole: "txt", label: "", value: "Projects")
+            ]),
+            SemanticNode(stableKey: "b1", rawRole: "AXButton", shortRole: "btn", label: "New chat", isActionable: true, children: [
+                SemanticNode(stableKey: "b1_t", rawRole: "AXStaticText", shortRole: "txt", label: "", value: "New chat"),
+                SemanticNode(stableKey: "b1_badge", rawRole: "AXStaticText", shortRole: "txt", label: "", value: "3")
+            ]),
+            SemanticNode(stableKey: "b2", rawRole: "AXButton", shortRole: "btn", label: "Status", isActionable: true, children: [
+                SemanticNode(stableKey: "b2_live", rawRole: "AXStaticText", shortRole: "txt", label: "", value: "Status", isLiveStatus: true)
+            ])
+        ])
+        let out = engine.render(
+            capture: RawTreeCapture(target: target, windowState: "foreground_top", root: root, visitedNodes: 8, truncatedByBudget: false),
+            wantDiff: false, baseRev: nil, scoped: false, query: nil, maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertTrue(out.tree.contains("heading \"Projects\""))
+        XCTAssertFalse(out.tree.contains("txt val=\"Projects\""), "Redundant child txt duplicating heading label must be pruned")
+        XCTAssertTrue(out.tree.contains("@e1 btn \"New chat\""))
+        XCTAssertFalse(out.tree.contains("txt val=\"New chat\""), "Redundant child txt duplicating button label must be pruned")
+        XCTAssertTrue(out.tree.contains("txt val=\"3\""), "Distinct child txt badge must be preserved")
+        XCTAssertTrue(out.tree.contains("txt val=\"Status\""), "Live status child txt must never be pruned")
+
+        // Router must clamp caller-supplied oversized max_chars (e.g. 20000) to protect context budget <= 8200
+        let driver = MockPlatformDriver()
+        driver.treeNodes = (1...180).map { idx in
+            SemanticNode(
+                stableKey: "btn:\(idx)", rawRole: "AXButton", shortRole: "btn",
+                label: "Long Sidebar Conversation Title Item Number \(idx) With Extra Words",
+                isActionable: true
+            )
+        }
+        let router = makeRouter(driver)
+        let (resp, _) = router.handle(reqId: "clamp1", method: "ui.snapshot", params: [
+            "target": ["app": "MockApp"], "max_chars": 20000, "max_nodes": 500
+        ], peerPid: 1)
+        let json = JsonCodec.serialize(resp["result"] as? [String: Any] ?? [:])
+        XCTAssertLessThanOrEqual(json.count, 8200, "Clamped snapshot JSON exceeded 8200 chars: \(json.count)")
+    }
+
+    func testSnapshotRoleFilterPushDownAndRouterBatchFailFast() {
+        let driver = MockPlatformDriver()
+        let router = makeRouter(driver)
+
+        // Normal snapshot keeps pagination enabled (bypassPagination == false)
+        _ = router.handle(reqId: "s0", method: "ui.snapshot", params: ["target": ["app": "MockApp"]], peerPid: 1)
+        XCTAssertEqual(driver.lastCaptureBypassPagination, false)
+
+        // --role / --query pushes bypassPagination == true to driver and filters cleanly while preserving refs
+        let (roleResp, _) = router.handle(reqId: "s1", method: "ui.snapshot", params: [
+            "target": ["app": "MockApp"], "roles": ["btn"]
+        ], peerPid: 1)
+        XCTAssertEqual(driver.lastCaptureBypassPagination, true)
+        let roleTree = (roleResp["result"] as? [String: Any])?["tree"] as? String ?? ""
+        XCTAssertTrue(roleTree.contains("btn \"Save\""))
+        XCTAssertFalse(roleTree.contains("txt \"Title\""))
+
+        // Batch validation: act without --rev rejected; >20 steps rejected; unknown cmd rejected
+        let (noRev, _) = router.handle(reqId: "b0", method: "ui.batch", params: [
+            "target": ["app": "MockApp"], "steps": [["cmd": "act", "ref": "@e1", "op": "press"]]
+        ], peerPid: 1)
+        XCTAssertEqual((noRev["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
+
+        let tooMany = Array(repeating: ["cmd": "sleep", "ms": 10] as [String: Any], count: 21)
+        let (overCap, _) = router.handle(reqId: "b1", method: "ui.batch", params: [
+            "target": ["app": "MockApp"], "steps": tooMany
+        ], peerPid: 1)
+        XCTAssertEqual((overCap["error"] as? [String: Any])?["code"] as? Int, ErrorClass.config.rpcCode)
+
+        // Batch happy path: act + input + sleep with single final diff + idempotency replay
+        let batchParams: [String: Any] = [
+            "target": ["app": "MockApp"],
+            "rev": 2,
+            "settle_ms": 20,
+            "idempotency_key": "batch-idem-1",
+            "steps": [
+                ["cmd": "act", "ref": "@e2", "op": "set_value", "value": "Updated"],
+                ["cmd": "input", "op": "key_press", "keys": "return"],
+                ["cmd": "sleep", "ms": 15],
+                ["cmd": "act", "ref": "@e1", "op": "press"]
+            ]
+        ]
+        let (okBatch, _) = router.handle(reqId: "b2", method: "ui.batch", params: batchParams, peerPid: 1)
+        let okRes = okBatch["result"] as? [String: Any]
+        XCTAssertEqual(okRes?["ok"] as? Bool, true)
+        XCTAssertEqual(okRes?["completed_steps"] as? Int, 4)
+        XCTAssertEqual(okRes?["diff_status"] as? String, "ok")
+        XCTAssertEqual(driver.performActionCalls, 2)
+        XCTAssertEqual(driver.performInputCalls, 1)
+        XCTAssertEqual(driver.beginSettleCalls, 1, "Batch must arm settle only once before final mutating step")
+
+        // Idempotency replay does not re-execute batch steps
+        let (replayBatch, _) = router.handle(reqId: "b3", method: "ui.batch", params: batchParams, peerPid: 1)
+        XCTAssertEqual((replayBatch["result"] as? [String: Any])?["replayed"] as? Bool, true)
+        XCTAssertEqual(driver.performActionCalls, 2)
+
+        // Fail-fast on stale_ref reports failed_step & completed_steps accurately
+        driver.roleChangedOnAction = true
+        let (failBatch, _) = router.handle(reqId: "b4", method: "ui.batch", params: [
+            "target": ["app": "MockApp"],
+            "rev": 3,
+            "steps": [
+                ["cmd": "sleep", "ms": 10],
+                ["cmd": "act", "ref": "@e1", "op": "press"],
+                ["cmd": "input", "op": "type", "text": "must-not-run"]
+            ]
+        ], peerPid: 1)
+        let failErr = failBatch["error"] as? [String: Any]
+        let failData = failErr?["data"] as? [String: Any]
+        XCTAssertEqual(failErr?["code"] as? Int, ErrorClass.staleRef.rpcCode)
+        XCTAssertEqual(failData?["failed_step"] as? Int, 1)
+        XCTAssertEqual(failData?["completed_steps"] as? Int, 1)
+        XCTAssertEqual(driver.performInputCalls, 1, "Step 2 after failed step 1 must never execute")
+
+        // Schema with batch + --role + --return-diff + --include-blocks stays strictly compact (< 6,700 chars)
+        let schemaJson = JsonCodec.serialize(CommandSpec.fullSchemaDict())
+        XCTAssertTrue(schemaJson.contains("\"name\":\"batch\""))
+        XCTAssertTrue(schemaJson.contains("\"--role\""))
+        XCTAssertTrue(schemaJson.contains("\"--return-diff\""))
+        XCTAssertTrue(schemaJson.contains("\"--include-blocks\""))
+        XCTAssertLessThan(schemaJson.count, 6700, "Compact schema grew too large: \(schemaJson.count)")
+    }
+
+    func testIncludeBoundsSnapshotDiffStaysCompactAndBatchMenuWindowShortCircuit() {
+        // 1. Snapshot with includeBounds=true followed by diff with includeBounds=false must NOT regress to mode=full
+        let engine = SnapshotEngine()
+        let target = CanonicalTarget(bundleId: "com.openai.codex", name: "ChatGPT", appPath: "", pid: 10, windowId: 20, windowTitle: "ChatGPT")
+        let nodes = (1...12).map { i in
+            SemanticNode(
+                stableKey: "id:btn-\(i)", rawRole: "AXButton", shortRole: "btn", label: "Item \(i)",
+                bounds: RectDTO(x: 10, y: i * 32, w: 120, h: 28), isActionable: true
+            )
+        }
+        let root = SemanticNode(stableKey: "win", rawRole: "AXWindow", shortRole: "win", label: "ChatGPT", isContainer: true, children: nodes)
+        let cap = RawTreeCapture(target: target, windowState: "foreground_top", root: root, visitedNodes: 13, truncatedByBudget: false)
+
+        let snapBounds = engine.render(
+            capture: cap, wantDiff: false, baseRev: nil, scoped: false, query: nil,
+            maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: true
+        )
+        XCTAssertEqual(snapBounds.mode, "full")
+        XCTAssertTrue(snapBounds.tree.contains("[10,32,120,28]"))
+
+        let diffNoBounds = engine.render(
+            capture: cap, wantDiff: true, baseRev: snapBounds.rev, scoped: false, query: nil,
+            maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: false
+        )
+        XCTAssertEqual(diffNoBounds.mode, "diff", "Switching includeBounds=true -> false must stay in incremental diff mode")
+        XCTAssertEqual(diffNoBounds.changedCount, 0)
+
+        // 2. Batch v2 executes menu -> input -> window close and short-circuits safely when window closes
+        let driver = MockPlatformDriver()
+        driver.closeWindowReturnsClosed = true
+        let router = makeRouter(driver)
+        let (batchResp, _) = router.handle(reqId: "bm1", method: "ui.batch", params: [
+            "target": ["app": "MockApp"],
+            "steps": [
+                ["cmd": "menu", "path": ["File", "New"]],
+                ["cmd": "input", "op": "type", "text": "Hello"],
+                ["cmd": "window", "op": "close"],
+                ["cmd": "input", "op": "type", "text": "must-not-run-after-close"]
+            ]
+        ], peerPid: 1)
+        let res = batchResp["result"] as? [String: Any]
+        XCTAssertEqual(res?["ok"] as? Bool, true)
+        XCTAssertEqual(res?["diff_status"] as? String, "window_closed")
+        XCTAssertEqual(res?["completed_steps"] as? Int, 3)
+        XCTAssertEqual(res?["short_circuited"] as? Bool, true)
+        XCTAssertEqual(driver.performInputCalls, 1, "Trailing input after window_closed must be short-circuited")
+    }
+
+    func testSnapshotFourRevRingDiffAndBatchStrictUniqueMatch() {
+        // 1. 4-revision ring buffer allows --diff --base-rev 1 even after rev 2 was recorded
+        let engine = SnapshotEngine()
+        let target = CanonicalTarget(bundleId: "com.google.Chrome", name: "Chrome", appPath: "", pid: 10, windowId: 20, windowTitle: "SPA")
+        func makeCap(_ status: String) -> RawTreeCapture {
+            let root = SemanticNode(stableKey: "web", rawRole: "AXWebArea", shortRole: "web", label: "SPA", isContainer: true, children: [
+                SemanticNode(stableKey: "id:n", rawRole: "AXTextField", shortRole: "tf", label: "Name", isActionable: true),
+                SemanticNode(stableKey: "id:e", rawRole: "AXTextField", shortRole: "tf", label: "Email", isActionable: true),
+                SemanticNode(stableKey: "id:s", rawRole: "AXButton", shortRole: "btn", label: "Submit", isActionable: true),
+                SemanticNode(stableKey: "id:st", rawRole: "AXStaticText", shortRole: "txt", label: "", value: status, isLiveStatus: true)
+            ])
+            return RawTreeCapture(target: target, windowState: "foreground_top", root: root, visitedNodes: 5, truncatedByBudget: false)
+        }
+        let r1 = engine.render(capture: makeCap("idle"), wantDiff: false, baseRev: nil, scoped: false, scope: "web", query: nil, maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: false)
+        XCTAssertEqual(r1.rev, 1)
+        let r2 = engine.render(capture: makeCap("validation failed"), wantDiff: true, baseRev: 1, scoped: false, scope: "web", query: nil, maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: false)
+        XCTAssertEqual(r2.rev, 2)
+        XCTAssertEqual(r2.mode, "diff")
+        // Requesting diff against base_rev=1 when currentRev==2 must stay mode=diff via ring history
+        let r3 = engine.render(capture: makeCap("validation failed"), wantDiff: true, baseRev: 1, scoped: false, scope: "web", query: nil, maxNodes: 250, maxChars: 6800, maxValChars: 120, includeBounds: false)
+        XCTAssertEqual(r3.rev, 3)
+        XCTAssertEqual(r3.mode, "diff", "Ring buffer must diff against recent base_rev=1 instead of falling back to mode=full")
+        XCTAssertTrue(r3.tree.contains("~ txt val=\"validation failed\""))
+
+        // 2. ui.batch late-binding match: unique (count==1) succeeds without --rev; 0 fails target_not_found; >1 fails ambiguous
+        let driver = MockPlatformDriver()
+        let router = makeRouter(driver)
+        let (okMatch, _) = router.handle(reqId: "m1", method: "ui.batch", params: [
+            "target": ["app": "MockApp"],
+            "steps": [
+                ["cmd": "act", "match": ["role": "btn", "label": "Save"], "op": "press"]
+            ]
+        ], peerPid: 1)
+        let okRes = okMatch["result"] as? [String: Any]
+        XCTAssertEqual(okRes?["ok"] as? Bool, true)
+        XCTAssertEqual(okRes?["completed_steps"] as? Int, 1)
+        XCTAssertEqual(driver.performActionCalls, 1)
+
+        // 0 matches -> fail-closed target_not_found (-32002)
+        let (zeroMatch, _) = router.handle(reqId: "m2", method: "ui.batch", params: [
+            "target": ["app": "MockApp"],
+            "steps": [
+                ["cmd": "act", "match": ["role": "btn", "label": "NonExistent"], "op": "press"]
+            ]
+        ], peerPid: 1)
+        XCTAssertEqual((zeroMatch["error"] as? [String: Any])?["code"] as? Int, ErrorClass.targetNotFound.rpcCode)
+
+        // >1 matches -> fail-closed ambiguous (-32003) with candidates, never guesses .first
+        driver.treeNodes.append(SemanticNode(
+            stableKey: "btn:save2", rawRole: "AXButton", shortRole: "btn", label: "Save",
+            isActionable: true, platformHandle: NSObject()
+        ))
+        let (ambigMatch, _) = router.handle(reqId: "m3", method: "ui.batch", params: [
+            "target": ["app": "MockApp"],
+            "steps": [
+                ["cmd": "act", "match": ["role": "btn", "label": "Save"], "op": "press"]
+            ]
+        ], peerPid: 1)
+        let ambigErr = ambigMatch["error"] as? [String: Any]
+        XCTAssertEqual(ambigErr?["code"] as? Int, ErrorClass.ambiguous.rpcCode)
+        XCTAssertEqual(driver.performActionCalls, 1, "Ambiguous match must never execute action")
+
+        // 3. Batch menu step creating a new window binds strictly to the newly created window ID (not pre-existing 1001)
+        let menuDriver = MockPlatformDriver()
+        menuDriver.menuCreatesNewWindowId = 2002
+        let menuRouter = makeRouter(menuDriver)
+        let (menuBatch, _) = menuRouter.handle(reqId: "m4", method: "ui.batch", params: [
+            "target": ["app": "MockApp"],
+            "steps": [
+                ["cmd": "menu", "path": ["File", "New"]],
+                ["cmd": "input", "op": "type", "text": "isolated"]
+            ]
+        ], peerPid: 1)
+        let menuRes = menuBatch["result"] as? [String: Any]
+        let step0 = (menuRes?["step_results"] as? [[String: Any]])?.first
+        XCTAssertEqual(step0?["window_id"] as? Int, 2002, "Batch menu must rebind to newly created window 2002, not pre-existing 1001")
+    }
+
+    func testRepeatedMultiValueFlagsAndPasteSkipsRedundantOuterSettle() throws {
+        // Repeated `--path` and `--path=` forms accumulate segments identically to `--path File New`
+        let repeated = CliArgs(raw: ["agent-driver", "menu", "--app", "TextEdit", "--path", "File", "--path", "New", "--settle-ms", "400"])
+        XCTAssertEqual(repeated.multiValues("--path"), ["File", "New"])
+
+        let eqRepeated = CliArgs(raw: ["agent-driver", "menu", "--app", "TextEdit", "--path=File", "--path=New"])
+        XCTAssertEqual(eqRepeated.multiValues("--path"), ["File", "New"])
+
+        let grouped = CliArgs(raw: ["agent-driver", "menu", "--app", "TextEdit", "--path", "File", "New"])
+        XCTAssertEqual(grouped.multiValues("--path"), ["File", "New"])
+
+        // Default `ui.input op=paste --return-diff` skips redundant outer settleSession (already settled inside paste)
+        let driver = MockPlatformDriver()
+        let router = makeRouter(driver)
+        _ = router.handle(reqId: "p1", method: "ui.input", params: [
+            "target": ["app": "MockApp"], "op": "paste", "text": "hello", "return_diff": true
+        ], peerPid: 1)
+        XCTAssertEqual(driver.beginSettleCalls, 0, "Default paste must not arm redundant outer settleSession")
+
+        // Explicit --settle-ms on paste is still honored
+        _ = router.handle(reqId: "p2", method: "ui.input", params: [
+            "target": ["app": "MockApp"], "op": "paste", "text": "hello", "return_diff": true, "settle_ms": 150
+        ], peerPid: 1)
+        XCTAssertEqual(driver.beginSettleCalls, 1, "Explicit settle_ms on paste must still arm settleSession")
     }
 }

@@ -99,7 +99,7 @@ public final class DarwinAXHelpers {
         }
         lock.unlock()
         if !newlyEnabled.isEmpty {
-            Thread.sleep(forTimeInterval: 0.15)
+            Thread.sleep(forTimeInterval: 0.03)
         }
         return !newlyEnabled.isEmpty
     }
@@ -171,6 +171,27 @@ public final class DarwinAXHelpers {
         return NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
 
+    /// Targeted O(1) frontmost check for a known `pid` (~0.3ms). Unlike `frontmostPid()`, when
+    /// `kAXFocusedApplicationAttribute` is transiently `nil` during an activation handoff it probes ONLY
+    /// `pid` itself rather than issuing cross-process AX IPCs against up to 12 unrelated apps.
+    public func isAppFrontmost(pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.15)
+        if let focusedEl = elementAttr(sys, kAXFocusedApplicationAttribute) {
+            var focPid: pid_t = 0
+            if AXUIElementGetPid(focusedEl, &focPid) == .success, focPid > 0 {
+                return focPid == pid
+            }
+        }
+        let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.15)
+        if boolAttr(appEl, kAXFrontmostAttribute) == true {
+            return true
+        }
+        return NSRunningApplication(processIdentifier: pid)?.isActive == true
+    }
+
     /// Reliably brings `pid` to front from a background GCD thread in an `LSUIElement` daemon.
     /// Uses thread-safe AX `kAXFrontmostAttribute` first (~10ms); avoids calling `NSRunningApplication.activate`
     /// unconditionally from a background thread (which stalls ~1000ms waiting on AppKit main-RunLoop negotiation).
@@ -195,6 +216,81 @@ public final class DarwinAXHelpers {
     public func copyAttr(_ el: AXUIElement, _ attr: String) -> CFTypeRef? {
         var val: CFTypeRef?
         return AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success ? val : nil
+    }
+
+    /// Reads multiple AX attributes in a single Mach IPC round-trip, filtering out `kCFNull` and `.axError` sentinels.
+    public func batchAttrs(of el: AXUIElement, names: [String]) -> [String: AnyObject] {
+        var rawOut: CFArray?
+        let rc = AXUIElementCopyMultipleAttributeValues(el, names as CFArray, [], &rawOut)
+        if rc == .success, let arr = rawOut as? [Any], arr.count == names.count {
+            var dict: [String: AnyObject] = [:]
+            dict.reserveCapacity(names.count)
+            for idx in 0..<names.count {
+                let val = arr[idx] as AnyObject
+                if val is NSNull { continue }
+                if CFGetTypeID(val) == AXValueGetTypeID() {
+                    let axv = val as! AXValue
+                    if AXValueGetType(axv) == .axError { continue }
+                }
+                dict[names[idx]] = val
+            }
+            return dict
+        }
+        var fallback: [String: AnyObject] = [:]
+        fallback.reserveCapacity(names.count)
+        for name in names {
+            if let v = copyAttr(el, name) { fallback[name] = v }
+        }
+        return fallback
+    }
+
+    private func batchString(_ attrs: [String: AnyObject], _ key: String) -> String? {
+        guard let v = attrs[key] else { return nil }
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return nil
+    }
+
+    private func batchBool(_ attrs: [String: AnyObject], _ key: String) -> Bool? {
+        guard let v = attrs[key] else { return nil }
+        if let b = v as? Bool { return b }
+        if let n = v as? NSNumber { return n.boolValue }
+        return nil
+    }
+
+    private func batchFrame(_ attrs: [String: AnyObject]) -> RectDTO? {
+        guard let posRef = attrs[kAXPositionAttribute],
+              let szRef = attrs[kAXSizeAttribute],
+              CFGetTypeID(posRef) == AXValueGetTypeID(),
+              CFGetTypeID(szRef) == AXValueGetTypeID() else { return nil }
+        var pt = CGPoint.zero
+        var sz = CGSize.zero
+        guard AXValueGetValue(posRef as! AXValue, .cgPoint, &pt),
+              AXValueGetValue(szRef as! AXValue, .cgSize, &sz) else { return nil }
+        return RectDTO(x: Int(pt.x.rounded()), y: Int(pt.y.rounded()), w: Int(sz.width.rounded()), h: Int(sz.height.rounded()))
+    }
+
+    /// Returns an out-of-process helper PID (e.g. XPC `openAndSavePanelService`) currently holding keyboard focus
+    /// on behalf of `targetPid`, so `DarwinSettleSession` can observe its AX notifications without waiting full `settle_ms`.
+    public func focusedHelperPid(for targetPid: Int32) -> Int32? {
+        guard targetPid > 0, AXIsProcessTrusted() else { return nil }
+        let appEl = AXUIElementCreateApplication(targetPid)
+        AXUIElementSetMessagingTimeout(appEl, 0.2)
+        if let foc = elementAttr(appEl, kAXFocusedUIElementAttribute) {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(foc, &pid) == .success, pid > 0, pid != targetPid {
+                return pid
+            }
+        }
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.2)
+        if let foc = elementAttr(sys, kAXFocusedUIElementAttribute) {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(foc, &pid) == .success, pid > 0, pid != targetPid, frontmostPid() == targetPid {
+                return pid
+            }
+        }
+        return nil
     }
 
     /// Type-checked AXUIElement attribute accessor verifying `CFGetTypeID` (never force-casting `kCFNull`).
@@ -265,8 +361,36 @@ public final class DarwinAXHelpers {
         return nil
     }
 
+    private static let webAreaProbeAttrs: [String] = [
+        kAXRoleAttribute,
+        kAXTitleAttribute,
+        "AXURL",
+        kAXFocusedAttribute,
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+        kAXChildrenAttribute
+    ]
+
+    private static let tabGroupProbeAttrs: [String] = [
+        kAXRoleAttribute,
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXSelectedAttribute,
+        kAXValueAttribute,
+        kAXChildrenAttribute
+    ]
+
+    private static let addressBarProbeAttrs: [String] = [
+        kAXRoleAttribute,
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXValueAttribute,
+        kAXChildrenAttribute
+    ]
+
     /// Locates the primary visible top-level `AXWebArea` inside a browser/Electron window,
     /// avoiding hidden background New Tab ghost web areas by scoring frame area, title match, and URL.
+    /// Uses batched `AXUIElementCopyMultipleAttributeValues` reads to minimize cold-hydration Mach IPCs.
     public func findActiveWebArea(in rootEl: AXUIElement, maxVisit: Int = 300) -> AXUIElement? {
         let winTitle = Self.cleanLabel(stringAttr(rootEl, kAXTitleAttribute)).lowercased()
         var candidates: [(el: AXUIElement, score: Double)] = []
@@ -279,34 +403,43 @@ public final class DarwinAXHelpers {
             head += 1
             visited += 1
 
-            let role = stringAttr(el, kAXRoleAttribute) ?? ""
+            let attrs = batchAttrs(of: el, names: Self.webAreaProbeAttrs)
+            let role = batchString(attrs, kAXRoleAttribute) ?? ""
             if role == "AXWebArea" {
                 var score = 0.0
-                if let rect = frame(of: el), rect.w > 20, rect.h > 20 {
+                if let rect = batchFrame(attrs), rect.w > 20, rect.h > 20 {
                     score += Double(rect.w * rect.h) / 10_000.0
                 }
-                let title = Self.cleanLabel(stringAttr(el, kAXTitleAttribute))
+                let title = Self.cleanLabel(batchString(attrs, kAXTitleAttribute))
                 if !title.isEmpty {
                     score += 50.0
                     if !winTitle.isEmpty && winTitle.contains(title.lowercased()) {
                         score += 200.0
                     }
                 }
-                if let url = urlString(of: el), !url.isEmpty {
+                let urlStr: String? = {
+                    guard let v = attrs["AXURL"] else { return nil }
+                    if let u = v as? URL { return u.absoluteString }
+                    if let u = v as? NSURL { return u.absoluteString }
+                    if let s = v as? String, !s.isEmpty { return s }
+                    return nil
+                }()
+                if let url = urlStr, !url.isEmpty {
                     score += 30.0
                     let lowerUrl = url.lowercased()
                     if lowerUrl.hasPrefix("chrome://newtab") || lowerUrl.hasPrefix("chrome-untrusted://") || lowerUrl == "about:blank" {
                         score -= 80.0
                     }
                 }
-                if boolAttr(el, kAXFocusedAttribute) == true {
+                if batchBool(attrs, kAXFocusedAttribute) == true {
                     score += 10.0
                 }
                 candidates.append((el, score))
                 // Do not descend into top-level AXWebArea (avoid picking nested iframe AXWebAreas).
                 continue
             }
-            for child in children(of: el) {
+            let kids = (attrs[kAXChildrenAttribute] as? [AXUIElement]) ?? []
+            for child in kids {
                 if queue.count < maxVisit {
                     queue.append(child)
                 }
@@ -327,31 +460,43 @@ public final class DarwinAXHelpers {
             head += 1
             visited += 1
 
-            let role = stringAttr(el, kAXRoleAttribute) ?? ""
+            let attrs = batchAttrs(of: el, names: Self.roleProbeAttrs)
+            let role = batchString(attrs, kAXRoleAttribute) ?? ""
             if role == "AXWebArea" { continue }
+            let kids = (attrs[kAXChildrenAttribute] as? [AXUIElement]) ?? []
             if role == "AXTabGroup" {
-                for child in children(of: el) {
-                    let cr = stringAttr(child, kAXRoleAttribute) ?? ""
+                for child in kids {
+                    let cAttrs = batchAttrs(of: child, names: Self.tabGroupProbeAttrs)
+                    let cr = batchString(cAttrs, kAXRoleAttribute) ?? ""
                     guard cr == "AXRadioButton" || cr == "AXTab" else { continue }
-                    let title = Self.cleanLabel(stringAttr(child, kAXTitleAttribute) ?? stringAttr(child, kAXDescriptionAttribute))
+                    let title = Self.cleanLabel(batchString(cAttrs, kAXTitleAttribute) ?? batchString(cAttrs, kAXDescriptionAttribute))
                     if title.isEmpty { continue }
-                    let sel = (boolAttr(child, kAXSelectedAttribute) == true)
-                        || ((copyAttr(child, kAXValueAttribute) as? NSNumber)?.intValue == 1)
+                    let sel = (batchBool(cAttrs, kAXSelectedAttribute) == true)
+                        || ((cAttrs[kAXValueAttribute] as? NSNumber)?.intValue == 1)
                     tabs.append(["title": title, "selected": sel])
                     if tabs.count >= 32 { break }
                 }
                 continue
             }
-            for child in children(of: el) {
+            for child in kids {
                 if queue.count < maxVisit { queue.append(child) }
             }
         }
         return tabs
     }
 
+    private static let textSearchAttrs: [String] = [
+        kAXRoleAttribute,
+        kAXSubroleAttribute,
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXValueAttribute,
+        kAXChildrenAttribute
+    ]
+
     /// Lightweight, pagination-free, early-exit Accessibility text search used by `wait --until text`.
-    /// Deliberately skips `AXSecureTextField` values so wait queries can never oracle password fields,
-    /// and never truncates list/scroll/table containers at snapshot page limits.
+    /// Uses single-IPC `AXUIElementCopyMultipleAttributeValues` per node, skips `AXSecureTextField` values
+    /// so wait queries can never oracle password fields, and never truncates at snapshot page limits.
     public func containsText(
         in rootEl: AXUIElement,
         needle: String,
@@ -369,23 +514,24 @@ public final class DarwinAXHelpers {
             if depth > maxDepth { continue }
             visited += 1
 
-            let axRole = stringAttr(el, kAXRoleAttribute) ?? ""
+            let attrs = batchAttrs(of: el, names: Self.textSearchAttrs)
+            let axRole = batchString(attrs, kAXRoleAttribute) ?? ""
             if axRole == "AXRulerMarker" { continue }
-            let subrole = stringAttr(el, kAXSubroleAttribute) ?? ""
+            let subrole = batchString(attrs, kAXSubroleAttribute) ?? ""
             let isSecure = (subrole == "AXSecureTextField" || axRole == "AXSecureTextField")
 
-            if let title = stringAttr(el, kAXTitleAttribute), title.lowercased().contains(lowerNeedle) {
+            if let title = batchString(attrs, kAXTitleAttribute), title.lowercased().contains(lowerNeedle) {
                 return true
             }
-            if let desc = stringAttr(el, kAXDescriptionAttribute), desc.lowercased().contains(lowerNeedle) {
+            if let desc = batchString(attrs, kAXDescriptionAttribute), desc.lowercased().contains(lowerNeedle) {
                 return true
             }
-            if !isSecure, let val = stringAttr(el, kAXValueAttribute), val.lowercased().contains(lowerNeedle) {
+            if !isSecure, let val = batchString(attrs, kAXValueAttribute), val.lowercased().contains(lowerNeedle) {
                 return true
             }
 
             if depth == maxDepth { continue }
-            var rawChildren = children(of: el)
+            var rawChildren = (attrs[kAXChildrenAttribute] as? [AXUIElement]) ?? []
             if axRole == "AXTable" {
                 let hasRows = rawChildren.contains { (stringAttr($0, kAXRoleAttribute) ?? "") == "AXRow" }
                 if hasRows {
@@ -412,17 +558,19 @@ public final class DarwinAXHelpers {
             let el = queue[head]
             head += 1
             visited += 1
-            let role = stringAttr(el, kAXRoleAttribute) ?? ""
+            let attrs = batchAttrs(of: el, names: Self.addressBarProbeAttrs)
+            let role = batchString(attrs, kAXRoleAttribute) ?? ""
             if role == "AXWebArea" { continue }
             if role == "AXTextField" {
-                let label = Self.cleanLabel(stringAttr(el, kAXDescriptionAttribute) ?? stringAttr(el, kAXTitleAttribute)).lowercased()
+                let label = Self.cleanLabel(batchString(attrs, kAXDescriptionAttribute) ?? batchString(attrs, kAXTitleAttribute)).lowercased()
                 if label.contains("address") || label.contains("location") || label.contains("url") || label.contains("search bar") {
-                    if let v = stringAttr(el, kAXValueAttribute), !v.isEmpty {
+                    if let v = batchString(attrs, kAXValueAttribute), !v.isEmpty {
                         return v
                     }
                 }
             }
-            for child in children(of: el) {
+            let kids = (attrs[kAXChildrenAttribute] as? [AXUIElement]) ?? []
+            for child in kids {
                 if queue.count < maxVisit { queue.append(child) }
             }
         }
@@ -484,10 +632,51 @@ public final class DarwinAXHelpers {
         }
     }
 
+    /// The label shown for a node in snapshots; actions re-derive it to detect recycled elements.
+    public static func nodeLabel(title: String, description: String, placeholder: String, subrole: String) -> String {
+        if !title.isEmpty { return title }
+        if !description.isEmpty { return description }
+        if !placeholder.isEmpty { return placeholder }
+        return subroleLabel(for: subrole)
+    }
+
+    private static let identityProbeAttrs: [String] = [
+        kAXRoleAttribute,
+        kAXSubroleAttribute,
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXPlaceholderValueAttribute
+    ]
+
+    /// Reads role and display label in a single batched Mach IPC (6x fewer IPCs than separate reads).
+    public func liveRoleAndLabel(of el: AXUIElement) -> (shortRole: String, label: String)? {
+        let attrs = batchAttrs(of: el, names: Self.identityProbeAttrs)
+        guard let axRole = batchString(attrs, kAXRoleAttribute) else { return nil }
+        let subrole = batchString(attrs, kAXSubroleAttribute) ?? ""
+        let label = Self.nodeLabel(
+            title: Self.cleanLabel(batchString(attrs, kAXTitleAttribute)),
+            description: Self.cleanLabel(batchString(attrs, kAXDescriptionAttribute)),
+            placeholder: Self.cleanLabel(batchString(attrs, kAXPlaceholderValueAttribute)),
+            subrole: subrole
+        )
+        return (mapRole(axRole: axRole, subrole: subrole), label)
+    }
+
+    /// Normalizes live browser telemetry suffixes (e.g. Chrome tab `" - Memory usage - 20.0 MB"`)
+    /// so recycled-handle label checks block real element swaps without false stale_ref on live metrics.
+    public static func normalizedActionLabel(_ label: String) -> String {
+        if let range = label.range(of: " - Memory usage - ", options: .caseInsensitive) {
+            return String(label[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return label
+    }
+
+    public func liveLabel(of el: AXUIElement) -> String {
+        liveRoleAndLabel(of: el)?.label ?? ""
+    }
+
     public func liveShortRole(of el: AXUIElement) -> String? {
-        guard let axRole = stringAttr(el, kAXRoleAttribute) else { return nil }
-        let subrole = stringAttr(el, kAXSubroleAttribute) ?? ""
-        return mapRole(axRole: axRole, subrole: subrole)
+        liveRoleAndLabel(of: el)?.shortRole
     }
 
     public func frame(of el: AXUIElement) -> RectDTO? {
@@ -528,6 +717,7 @@ public final class DarwinAXHelpers {
 
     public func computeOcclusion(windowId: Int, targetRect: RectDTO, cgList: [[String: Any]]) -> (ratio: Double, occludedBy: [String]) {
         guard targetRect.w > 0, targetRect.h > 0 else { return (0.0, []) }
+        let targetCG = CGRect(x: targetRect.x, y: targetRect.y, width: targetRect.w, height: targetRect.h)
         var aboveRects: [(CGRect, String)] = []
         for w in cgList {
             let wid = (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
@@ -539,8 +729,13 @@ public final class DarwinAXHelpers {
             if layer != 0 || alpha <= 0.01 { continue }
             let r = rectFromCgBounds(w[kCGWindowBounds as String] as? [String: Any])
             if r.w <= 1 || r.h <= 1 { continue }
+            let aboveCG = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
+            if !aboveCG.intersects(targetCG) { continue }
             let owner = (w[kCGWindowOwnerName as String] as? String) ?? "unknown"
-            aboveRects.append((CGRect(x: r.x, y: r.y, width: r.w, height: r.h), owner))
+            if aboveCG.contains(targetCG) {
+                return (1.0, [owner])
+            }
+            aboveRects.append((aboveCG, owner))
         }
         if aboveRects.isEmpty { return (0.0, []) }
 
@@ -618,6 +813,62 @@ public final class DarwinAXHelpers {
         return (rc == .success && count > 0) ? Int(display) : Int(CGMainDisplayID())
     }
 
+    private static let roleProbeAttrs: [String] = [
+        kAXRoleAttribute,
+        kAXSubroleAttribute,
+        kAXChildrenAttribute
+    ]
+
+    private static let detailTreeAttrs: [String] = [
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXPlaceholderValueAttribute,
+        kAXIdentifierAttribute,
+        "AXDOMIdentifier",
+        kAXValueAttribute,
+        "AXARIALive",
+        kAXFocusedAttribute,
+        kAXSelectedAttribute,
+        kAXEnabledAttribute,
+        kAXExpandedAttribute
+    ]
+
+    private static let detailBoundsTreeAttrs: [String] = detailTreeAttrs + [
+        kAXPositionAttribute,
+        kAXSizeAttribute
+    ]
+
+    private static let baseTreeAttrs: [String] = roleProbeAttrs + detailTreeAttrs
+
+    private static let boundsTreeAttrs: [String] = baseTreeAttrs + [
+        kAXPositionAttribute,
+        kAXSizeAttribute
+    ]
+
+    /// Roles that are structurally non-actionable containers/indicators; skipping `AXUIElementCopyActionNames`
+    /// on these eliminates a second Mach IPC round-trip per node across Chromium, Electron, and SwiftUI trees.
+    public static let nonActionableRoles: Set<String> = [
+        "win", "splitter", "heading", "img", "toolbar", "tabs", "tbl", "outline",
+        "menubar", "menu", "sheet", "dialog", "scrollbar", "progressindicator",
+        "busyindicator", "levelindicator", "ruler", "growarea", "matte", "unknown"
+    ]
+
+    private static let repeatingItemRoles: Set<String> = [
+        "AXButton", "AXGroup", "AXLink", "AXRow", "AXCell", "AXRadioButton", "AXCheckBox", "AXTab"
+    ]
+
+    /// Detects list-like `AXGroup` containers (e.g. Electron sidebars whose items are >12 repeated buttons/groups
+    /// rather than an `AXList`) without relying on ARIA Landmark subroles, preventing left-branch DFS starvation.
+    public static func shouldPaginateGroup(sampledChildRoles: [String], totalCount: Int, pageLimit: Int = 12) -> Bool {
+        guard totalCount > pageLimit, !sampledChildRoles.isEmpty else { return false }
+        var counts: [String: Int] = [:]
+        for role in sampledChildRoles where repeatingItemRoles.contains(role) {
+            counts[role, default: 0] += 1
+        }
+        guard let dominant = counts.values.max() else { return false }
+        return dominant * 10 >= sampledChildRoles.count * 7
+    }
+
     // MARK: - Semantic Tree Capture
 
     public func captureSemanticTree(
@@ -627,89 +878,168 @@ public final class DarwinAXHelpers {
         offset: Int,
         visitBudget: Int,
         maxDepth: Int,
-        includeBounds: Bool
+        includeBounds: Bool,
+        bypassPagination: Bool = false,
+        roleFilter: Set<String>? = nil
     ) -> RawTreeCapture {
         var visited = 0
         var truncatedByBudget = false
+        // A beachballing app answers each AX call only after its 1s timeout; bound the whole walk, not just its size.
+        let captureDeadline = Date().addingTimeInterval(8)
+        let attrBatch = includeBounds ? Self.boundsTreeAttrs : Self.baseTreeAttrs
+        let detailBatch = includeBounds ? Self.detailBoundsTreeAttrs : Self.detailTreeAttrs
+        let normRoles: Set<String>? = {
+            guard let rf = roleFilter else { return nil }
+            let clean = Set(rf.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+            return clean.isEmpty ? nil : clean
+        }()
 
-        func build(_ el: AXUIElement, depth: Int, pathKey: String, isTopRoot: Bool, inLiveRegion: Bool) -> SemanticNode? {
-            if visited >= visitBudget || depth > maxDepth {
+        func pruneTableChildren(_ raw: [AXUIElement]) -> [AXUIElement] {
+            var meta: [(el: AXUIElement, role: String, subrole: String)] = []
+            meta.reserveCapacity(raw.count)
+            var hasRows = false
+            for child in raw {
+                let ca = batchAttrs(of: child, names: [kAXRoleAttribute, kAXSubroleAttribute])
+                let cr = batchString(ca, kAXRoleAttribute) ?? ""
+                let csr = batchString(ca, kAXSubroleAttribute) ?? ""
+                if cr == "AXRow" { hasRows = true }
+                meta.append((child, cr, csr))
+            }
+            guard hasRows else { return raw }
+            return meta.compactMap { item in
+                if Self.shouldPruneTableChild(role: item.role, subrole: item.subrole) { return nil }
+                if item.role == "AXGroup" {
+                    let grand = children(of: item.el)
+                    if !grand.isEmpty && grand.allSatisfy({ (stringAttr($0, kAXRoleAttribute) ?? "") == "AXCell" }) {
+                        return nil
+                    }
+                }
+                return item.el
+            }
+        }
+
+        func build(_ el: AXUIElement, depth: Int, pathKey: String, isTopRoot: Bool, inLiveRegion: Bool, parentIsActionable: Bool) -> SemanticNode? {
+            if visited >= visitBudget || depth > maxDepth || Date() >= captureDeadline {
                 truncatedByBudget = true
                 return nil
             }
             visited += 1
 
-            let axRole = stringAttr(el, kAXRoleAttribute) ?? "AXUnknown"
-            // Prune pure visual/layout noise nodes that bloat Agent context without semantic value.
-            if axRole == "AXRulerMarker" { return nil }
-            let subrole = stringAttr(el, kAXSubroleAttribute) ?? ""
-            let shortRole = mapRole(axRole: axRole, subrole: subrole)
+            let attrs: [String: AnyObject]
+            let axRole: String
+            let subrole: String
+            let shortRole: String
+            var rawChildren: [AXUIElement]
 
-            let title = Self.cleanLabel(stringAttr(el, kAXTitleAttribute))
-            let desc = Self.cleanLabel(stringAttr(el, kAXDescriptionAttribute))
-            let placeholder = Self.cleanLabel(stringAttr(el, kAXPlaceholderValueAttribute))
-            let rawId = stringAttr(el, kAXIdentifierAttribute) ?? ""
-            let domId = rawId.isEmpty ? (stringAttr(el, "AXDOMIdentifier") ?? "") : ""
+            if let rf = normRoles {
+                // Push-down role filter: probe only 3 cheap attributes (Role/Subrole/Children) first.
+                // Non-matching nodes skip AXValue/AXTitle/states/bounds/actionNames IPC completely!
+                let probe = batchAttrs(of: el, names: Self.roleProbeAttrs)
+                axRole = batchString(probe, kAXRoleAttribute) ?? "AXUnknown"
+                if axRole == "AXRulerMarker" { return nil }
+                subrole = batchString(probe, kAXSubroleAttribute) ?? ""
+                shortRole = mapRole(axRole: axRole, subrole: subrole)
+                rawChildren = (probe[kAXChildrenAttribute] as? [AXUIElement]) ?? []
+                if axRole == "AXTable" { rawChildren = pruneTableChildren(rawChildren) }
+
+                if !isTopRoot && !rf.contains(shortRole) {
+                    if rawChildren.isEmpty { return nil }
+                    let passSegment = "\(shortRole):\(pathKey)"
+                    let passActionable = Self.actionableRoles.contains(shortRole)
+                    var matchedKids: [SemanticNode] = []
+                    for (idx, childEl) in rawChildren.enumerated() {
+                        if visited >= visitBudget {
+                            truncatedByBudget = true
+                            break
+                        }
+                        if let cn = build(childEl, depth: depth + 1, pathKey: "\(passSegment)/\(idx)", isTopRoot: false, inLiveRegion: inLiveRegion, parentIsActionable: passActionable) {
+                            matchedKids.append(cn)
+                        }
+                    }
+                    guard !matchedKids.isEmpty else { return nil }
+                    // Return collapsible wrapper so SnapshotEngine lifts matching descendants seamlessly.
+                    return SemanticNode(
+                        stableKey: passSegment,
+                        rawRole: "AXGroup",
+                        shortRole: "grp",
+                        label: "",
+                        platformHandle: el,
+                        children: matchedKids
+                    )
+                }
+
+                var merged = probe
+                for (k, v) in batchAttrs(of: el, names: detailBatch) { merged[k] = v }
+                attrs = merged
+            } else {
+                attrs = batchAttrs(of: el, names: attrBatch)
+                axRole = batchString(attrs, kAXRoleAttribute) ?? "AXUnknown"
+                // Prune pure visual/layout noise nodes that bloat Agent context without semantic value.
+                if axRole == "AXRulerMarker" { return nil }
+                subrole = batchString(attrs, kAXSubroleAttribute) ?? ""
+                shortRole = mapRole(axRole: axRole, subrole: subrole)
+                rawChildren = (attrs[kAXChildrenAttribute] as? [AXUIElement]) ?? []
+                if axRole == "AXTable" { rawChildren = pruneTableChildren(rawChildren) }
+            }
+
+            let title = Self.cleanLabel(batchString(attrs, kAXTitleAttribute))
+            let desc = Self.cleanLabel(batchString(attrs, kAXDescriptionAttribute))
+            let placeholder = Self.cleanLabel(batchString(attrs, kAXPlaceholderValueAttribute))
+            let rawId = batchString(attrs, kAXIdentifierAttribute) ?? ""
+            let domId = rawId.isEmpty ? (batchString(attrs, "AXDOMIdentifier") ?? "") : ""
             let identifier = !rawId.isEmpty ? rawId : domId
-            let label = !title.isEmpty
-                ? title
-                : (!desc.isEmpty ? desc : (!placeholder.isEmpty ? placeholder : Self.subroleLabel(for: subrole)))
+            let label = Self.nodeLabel(title: title, description: desc, placeholder: placeholder, subrole: subrole)
 
             let isSecure = (subrole == "AXSecureTextField" || axRole == "AXSecureTextField")
             var value: String? = nil
-            if !isSecure, let rawVal = stringAttr(el, kAXValueAttribute), !rawVal.isEmpty {
+            if !isSecure, let rawVal = batchString(attrs, kAXValueAttribute), !rawVal.isEmpty {
                 if shortRole != "txt" || rawVal != label { value = rawVal }
             }
 
-            let ariaLive = stringAttr(el, "AXARIALive")
+            let ariaLive = batchString(attrs, "AXARIALive")
             let isLiveHere = inLiveRegion || Self.isLiveStatusElement(subrole: subrole, ariaLive: ariaLive)
             let nodeIsLiveStatus = isLiveHere && shortRole == "txt" && (!label.isEmpty || !(value ?? "").isEmpty)
 
             var states: [String] = []
-            if boolAttr(el, kAXFocusedAttribute) == true { states.append("focused") }
-            if boolAttr(el, kAXSelectedAttribute) == true { states.append("selected") }
-            if boolAttr(el, kAXEnabledAttribute) == false { states.append("disabled") }
+            if batchBool(attrs, kAXFocusedAttribute) == true { states.append("focused") }
+            if batchBool(attrs, kAXSelectedAttribute) == true { states.append("selected") }
+            if batchBool(attrs, kAXEnabledAttribute) == false { states.append("disabled") }
             if shortRole == "scrollbar" && states.contains("disabled") { return nil }
-            if boolAttr(el, kAXExpandedAttribute) == true { states.append("expanded") }
-            if let vNum = copyAttr(el, kAXValueAttribute) as? NSNumber,
+            if batchBool(attrs, kAXExpandedAttribute) == true { states.append("expanded") }
+            if let vNum = attrs[kAXValueAttribute] as? NSNumber,
                (shortRole == "chk" || shortRole == "radio" || shortRole == "switch") {
                 states.append(vNum.intValue == 1 ? "checked" : "unchecked")
             }
 
-            let actions = actionNames(of: el)
             let isContainerNoise = (shortRole == "grp" || shortRole == "web" || shortRole == "scroll" || shortRole == "list")
-            let hasPressAction = actions.contains(kAXPressAction) || actions.contains(kAXConfirmAction)
-            let isActionable = Self.actionableRoles.contains(shortRole) || (hasPressAction && (!isContainerNoise || !label.isEmpty))
-
-            let bounds = includeBounds ? frame(of: el) : nil
-            var rawChildren = children(of: el)
-
-            // Prune redundant AXColumn and duplicate table-header copies inside AXTable when AXRow children exist.
-            if axRole == "AXTable" {
-                let hasRows = rawChildren.contains { (stringAttr($0, kAXRoleAttribute) ?? "") == "AXRow" }
-                if hasRows {
-                    rawChildren = rawChildren.filter { child in
-                        let cr = stringAttr(child, kAXRoleAttribute) ?? ""
-                        let csr = stringAttr(child, kAXSubroleAttribute) ?? ""
-                        if Self.shouldPruneTableChild(role: cr, subrole: csr) { return false }
-                        if cr == "AXGroup" {
-                            let grand = children(of: child)
-                            if !grand.isEmpty && grand.allSatisfy({ (stringAttr($0, kAXRoleAttribute) ?? "") == "AXCell" }) {
-                                return false
-                            }
-                        }
-                        return true
-                    }
-                }
+            let isActionable: Bool
+            if Self.actionableRoles.contains(shortRole) {
+                isActionable = true
+            } else if Self.nonActionableRoles.contains(shortRole)
+                || (isContainerNoise && label.isEmpty)
+                || (shortRole == "txt" && parentIsActionable) {
+                isActionable = false
+            } else {
+                let actions = actionNames(of: el)
+                isActionable = actions.contains(kAXPressAction) || actions.contains(kAXConfirmAction)
             }
+
+            let bounds = includeBounds ? batchFrame(attrs) : nil
 
             let totalChildCount = rawChildren.count
             var shownRange: (Int, Int)? = nil
             var childSlice = rawChildren
 
-            let isPaginatedContainer = ["outline", "tbl", "list", "scroll"].contains(shortRole)
             let pageLimit = 12
-            if isPaginatedContainer && totalChildCount > pageLimit {
+            var isPaginatedContainer = ["outline", "tbl", "list", "scroll"].contains(shortRole)
+            if !isPaginatedContainer && axRole == "AXGroup" && !bypassPagination && totalChildCount > pageLimit {
+                let sampleCount = min(totalChildCount, 16)
+                let sampledRoles = rawChildren.prefix(sampleCount).compactMap { stringAttr($0, kAXRoleAttribute) }
+                if Self.shouldPaginateGroup(sampledChildRoles: sampledRoles, totalCount: totalChildCount, pageLimit: pageLimit) {
+                    isPaginatedContainer = true
+                }
+            }
+            if !bypassPagination && isPaginatedContainer && totalChildCount > pageLimit {
                 let startIdx = isTopRoot ? max(0, min(offset, totalChildCount)) : 0
                 let endIdx = min(totalChildCount, startIdx + pageLimit)
                 childSlice = Array(rawChildren[startIdx..<endIdx])
@@ -723,7 +1053,7 @@ public final class DarwinAXHelpers {
                     truncatedByBudget = true
                     break
                 }
-                if let cn = build(childEl, depth: depth + 1, pathKey: "\(stableSegment)/\(idx)", isTopRoot: false, inLiveRegion: isLiveHere) {
+                if let cn = build(childEl, depth: depth + 1, pathKey: "\(stableSegment)/\(idx)", isTopRoot: false, inLiveRegion: isLiveHere, parentIsActionable: isActionable) {
                     builtChildren.append(cn)
                 }
             }
@@ -747,7 +1077,7 @@ public final class DarwinAXHelpers {
             )
         }
 
-        let root = build(rootEl, depth: 0, pathKey: "root", isTopRoot: true, inLiveRegion: false) ?? SemanticNode(
+        let root = build(rootEl, depth: 0, pathKey: "root", isTopRoot: true, inLiveRegion: false, parentIsActionable: false) ?? SemanticNode(
             stableKey: "root", rawRole: "AXWindow", shortRole: "win", label: target.windowTitle ?? "", isContainer: true, platformHandle: rootEl
         )
 

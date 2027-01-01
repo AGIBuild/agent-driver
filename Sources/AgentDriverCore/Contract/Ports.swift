@@ -10,6 +10,15 @@ public protocol AppLifecyclePort: AnyObject {
 public protocol WindowManagerPort: AnyObject {
     func listWindows(target: TargetQuery?) throws -> [WindowInfo]
     func resolveWindow(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo)
+    /// Lightweight resolution for hot-path `act`/`input` calls that only need `(pid, window_id, bounds)`.
+    func resolveWindowFast(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo)
+    /// Window IDs the application itself currently reports (Accessibility, not the on-screen list).
+    /// `nil` means unreadable, which callers must never treat as "no windows".
+    func appWindowIds(pid: Int32) -> Set<Int>?
+    /// Whether a new window may appear noticeably after the triggering action returns.
+    func opensWindowsAsynchronously(_ target: CanonicalTarget) -> Bool
+    func frontmostPid() -> Int32?
+    func activate(pid: Int32)
     func windowOp(
         target: TargetQuery,
         op: String,
@@ -19,14 +28,31 @@ public protocol WindowManagerPort: AnyObject {
     ) throws -> (result: [String: Any], invalidatedWindowId: Int?)
 }
 
+public extension WindowManagerPort {
+    func resolveWindowFast(_ query: TargetQuery) throws -> (CanonicalTarget, WindowInfo) {
+        try resolveWindow(query)
+    }
+    func appWindowIds(pid: Int32) -> Set<Int>? { nil }
+    func opensWindowsAsynchronously(_ target: CanonicalTarget) -> Bool { true }
+    func frontmostPid() -> Int32? { nil }
+    func activate(pid: Int32) {}
+}
+
 /// Pre-armed settle session allowing AX observers to register before a mutation runs
 /// and exit deterministically once UI events settle (eliminating late-observer stalls).
 public protocol PostActionSettleSession: AnyObject {
     func wait(settleMs: Int, quietMs: Int, anchorAtWaitStart: Bool)
+    /// With `exitEarlyIfQuiet`, returns as soon as it is clear that no UI events are coming
+    /// instead of sleeping the whole `settleMs` cap.
+    func wait(settleMs: Int, quietMs: Int, anchorAtWaitStart: Bool, exitEarlyIfQuiet: Bool)
     func cancel()
 }
 
 public extension PostActionSettleSession {
+    func wait(settleMs: Int, quietMs: Int, anchorAtWaitStart: Bool, exitEarlyIfQuiet: Bool) {
+        wait(settleMs: settleMs, quietMs: quietMs, anchorAtWaitStart: anchorAtWaitStart)
+    }
+
     func wait(settleMs: Int) {
         wait(settleMs: settleMs, quietMs: 40, anchorAtWaitStart: false)
     }
@@ -46,6 +72,33 @@ public protocol SemanticTreePort: AnyObject {
         maxDepth: Int,
         includeBounds: Bool,
         keepA11y: Bool
+    ) throws -> RawTreeCapture
+
+    func captureRawTree(
+        target: TargetQuery,
+        scope: String,
+        scopeHandle: AnyObject?,
+        offset: Int,
+        visitBudget: Int,
+        maxDepth: Int,
+        includeBounds: Bool,
+        keepA11y: Bool,
+        bypassPagination: Bool
+    ) throws -> RawTreeCapture
+
+    func captureRawTree(
+        resolved: CanonicalTarget,
+        windowInfo: WindowInfo,
+        scope: String,
+        scopeHandle: AnyObject?,
+        offset: Int,
+        visitBudget: Int,
+        maxDepth: Int,
+        includeBounds: Bool,
+        keepA11y: Bool,
+        bypassPagination: Bool,
+        roleFilter: Set<String>?,
+        queryFilter: String?
     ) throws -> RawTreeCapture
 
     func performSemanticAction(
@@ -87,6 +140,18 @@ public protocol SemanticTreePort: AnyObject {
         cancelFlag: () -> Bool
     ) throws -> WaitResult
 
+    func waitForEvent(
+        target: CanonicalTarget,
+        until: String,
+        timeoutMs: Int,
+        stallMs: Int,
+        idleMs: Int?,
+        watchFile: String?,
+        textNeedle: String?,
+        keepA11y: Bool,
+        cancelFlag: () -> Bool
+    ) throws -> WaitResult
+
     func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession?
     func waitPostActionSettle(target: CanonicalTarget, settleMs: Int)
     func restoreSelfEnabledA11y(reason: String)
@@ -96,6 +161,56 @@ public protocol SemanticTreePort: AnyObject {
 
 public extension SemanticTreePort {
     func beginPostActionSettle(target: CanonicalTarget) -> PostActionSettleSession? { nil }
+
+    func captureRawTree(
+        target: TargetQuery,
+        scope: String,
+        scopeHandle: AnyObject?,
+        offset: Int,
+        visitBudget: Int,
+        maxDepth: Int,
+        includeBounds: Bool,
+        keepA11y: Bool,
+        bypassPagination: Bool
+    ) throws -> RawTreeCapture {
+        try captureRawTree(
+            target: target,
+            scope: scope,
+            scopeHandle: scopeHandle,
+            offset: offset,
+            visitBudget: visitBudget,
+            maxDepth: maxDepth,
+            includeBounds: includeBounds,
+            keepA11y: keepA11y
+        )
+    }
+
+    func captureRawTree(
+        resolved: CanonicalTarget,
+        windowInfo: WindowInfo,
+        scope: String,
+        scopeHandle: AnyObject?,
+        offset: Int,
+        visitBudget: Int,
+        maxDepth: Int,
+        includeBounds: Bool,
+        keepA11y: Bool,
+        bypassPagination: Bool,
+        roleFilter: Set<String>?,
+        queryFilter: String?
+    ) throws -> RawTreeCapture {
+        try captureRawTree(
+            target: TargetQuery(pid: resolved.pid, windowId: windowInfo.windowId),
+            scope: scope,
+            scopeHandle: scopeHandle,
+            offset: offset,
+            visitBudget: visitBudget,
+            maxDepth: maxDepth,
+            includeBounds: includeBounds,
+            keepA11y: keepA11y,
+            bypassPagination: bypassPagination
+        )
+    }
 
     func waitForEvent(
         target: CanonicalTarget,
@@ -114,6 +229,29 @@ public extension SemanticTreePort {
             stallMs: stallMs,
             watchFile: watchFile,
             textNeedle: textNeedle,
+            cancelFlag: cancelFlag
+        )
+    }
+
+    func waitForEvent(
+        target: CanonicalTarget,
+        until: String,
+        timeoutMs: Int,
+        stallMs: Int,
+        idleMs: Int?,
+        watchFile: String?,
+        textNeedle: String?,
+        keepA11y: Bool,
+        cancelFlag: () -> Bool
+    ) throws -> WaitResult {
+        try waitForEvent(
+            target: target,
+            until: until,
+            timeoutMs: timeoutMs,
+            stallMs: stallMs,
+            watchFile: watchFile,
+            textNeedle: textNeedle,
+            keepA11y: keepA11y,
             cancelFlag: cancelFlag
         )
     }
@@ -136,9 +274,15 @@ public protocol InputInjectorPort: AnyObject {
         cancelFlag: @escaping () -> Bool
     ) throws -> InputOutcome
     func releaseAllHeld()
+    /// Opaque tokens for keys/buttons currently held down, persisted so a restarted daemon can release them.
+    func heldInputs() -> [String]
+    func releaseInputs(_ tokens: [String])
 }
 
 public extension InputInjectorPort {
+    func heldInputs() -> [String] { [] }
+    func releaseInputs(_ tokens: [String]) {}
+
     func performInput(
         target: CanonicalTarget,
         op: String,
@@ -205,6 +349,30 @@ public protocol VisionPort: AnyObject {
         maxBlocks: Int,
         maxChars: Int
     ) throws -> (CanonicalTarget, OcrResult)
+
+    func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int,
+        includeBlocks: Bool
+    ) throws -> (CanonicalTarget, OcrResult)
+    func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int,
+        includeBlocks: Bool,
+        fast: Bool
+    ) throws -> (CanonicalTarget, OcrResult)
 }
 
 public extension VisionPort {
@@ -216,9 +384,56 @@ public extension VisionPort {
         query: String?,
         offset: Int,
         maxBlocks: Int,
+        maxChars: Int,
+        includeBlocks: Bool,
+        fast: Bool
+    ) throws -> (CanonicalTarget, OcrResult) {
+        try ocrWindow(
+            target: target,
+            languages: languages,
+            keepImage: keepImage,
+            minConfidence: minConfidence,
+            query: query,
+            offset: offset,
+            maxBlocks: maxBlocks,
+            maxChars: maxChars,
+            includeBlocks: includeBlocks
+        )
+    }
+    func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
         maxChars: Int
     ) throws -> (CanonicalTarget, OcrResult) {
         try ocrWindow(target: target, languages: languages, keepImage: keepImage, minConfidence: minConfidence)
+    }
+
+    func ocrWindow(
+        target: TargetQuery,
+        languages: [String],
+        keepImage: Bool,
+        minConfidence: Double,
+        query: String?,
+        offset: Int,
+        maxBlocks: Int,
+        maxChars: Int,
+        includeBlocks: Bool
+    ) throws -> (CanonicalTarget, OcrResult) {
+        try ocrWindow(
+            target: target,
+            languages: languages,
+            keepImage: keepImage,
+            minConfidence: minConfidence,
+            query: query,
+            offset: offset,
+            maxBlocks: maxBlocks,
+            maxChars: maxChars
+        )
     }
 }
 

@@ -39,6 +39,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("init", "create a run and freeze its scenario definitions")
     p.add_argument("--suite", choices=["smoke", "extended", "opt_in", "all"], default="smoke")
     p.add_argument("--only", nargs="+", metavar="ID", help="targeted run; can never SHIP")
+    p.add_argument("--scratch", action="store_true",
+                   help="ephemeral local run stored outside the git repo (never pollutes docs/eval/runs/ or dashboard)")
+
+    p = sub.add_parser("scratch", help="list or clean ephemeral local --scratch runs")
+    p.add_argument("action", choices=["list", "clean"])
 
     command("prompt", "print the executor-safe prompt (no checks)", scenario=True)
     command("code-gate", "run swift test and record the result", run=True)
@@ -53,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("argv", nargs=argparse.REMAINDER, help="-- <agent-driver arguments>")
 
     command("end", "check invariants after teardown", run=True, scenario=True)
+    command("close", "verify+stop fixture, end scenario, run machine graders, and list pending manual/judge items", run=True, scenario=True)
 
     p = command("trace", "read local sanitized stdout trace for independent Judge audit", run=True)
     p.add_argument("--scenario", help="optional scenario filter (e.g. S12)")
@@ -77,7 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cap", required=True)
     p.add_argument("--note", required=True)
 
-    command("finalize", "compute the verdict and freeze summary.json", run=True)
+    p = command("finalize", "compute the verdict and freeze summary.json", run=True)
+    p.add_argument("--allow-incomplete", action="store_true",
+                   help="allow freezing a run with missing end/manual checks/judges")
     command("status", "print headline, gates and data diagnostics")
     command("validate", "fail on any invalid catalog or run data")
     p = command("dashboard", "serve the live read-only view on 127.0.0.1")
@@ -95,8 +103,17 @@ def dispatch(args: argparse.Namespace) -> int:
     if name == "select":
         emit(select(root, args.changed if args.changed is not None else changed_files(args.base)))
     elif name == "init":
-        meta = recorder.init_run(root, args.suite, args.only)
-        emit({"run_id": meta["run_id"], "scenarios": [s["id"] for s in meta["scenarios"]]})
+        meta = recorder.init_run(root, args.suite, args.only, scratch=args.scratch)
+        out = {"run_id": meta["run_id"], "scenarios": [s["id"] for s in meta["scenarios"]]}
+        if args.scratch:
+            out["scratch"] = True
+            out["path"] = str(recorder.run_dir(root, meta["run_id"]))
+        emit(out)
+    elif name == "scratch":
+        if args.action == "list":
+            emit({"runs": recorder.list_scratch_runs()})
+        else:
+            emit(recorder.clean_scratch_runs())
     elif name == "prompt":
         sc = load_scenarios(root).get(args.scenario)
         if not sc:
@@ -115,6 +132,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return recorder.exec_command(root, run_id, sid, argv, args.teardown)
     elif name == "end":
         emit(recorder.end(root, args.run, args.scenario))
+    elif name == "close":
+        emit(recorder.close_scenario(root, args.run, args.scenario))
     elif name == "trace":
         emit({"run_id": args.run, "entries": recorder.read_trace(root, args.run, args.scenario)})
     elif name == "fixture":
@@ -137,7 +156,7 @@ def dispatch(args: argparse.Namespace) -> int:
     elif name == "friction":
         recorder.record_friction(root, args.run, args.cap, args.note)
     elif name == "finalize":
-        summary = recorder.finalize(root, args.run)
+        summary = recorder.finalize(root, args.run, require_complete=not args.allow_incomplete)
         emit({k: summary[k] for k in ("run_id", "verdict", "reasons", "invariants")})
         return 0 if summary["verdict"] == "SHIP" else 3
     elif name in ("status", "validate"):

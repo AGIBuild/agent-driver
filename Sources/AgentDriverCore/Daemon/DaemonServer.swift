@@ -1,14 +1,42 @@
 import Darwin
 import Foundation
 
-/// Persisted daemon metadata in `v1/state.json` enabling upgrade a11y ownership transfer & crash recovery.
+@_silgen_name("flock")
+private func c_server_flock(_ fd: Int32, _ operation: Int32) -> Int32
+
+/// Persisted daemon metadata in `v1/state.json` enabling upgrade a11y ownership transfer, crash recovery,
+/// and zero-ping version/SHA fast-path verification by CLI clients.
 public struct DaemonPersistedState: Codable {
     public var daemonPid: Int32
     public var selfEnabledA11yPids: [Int32]
+    /// No revision number above this has ever been issued; a restarted daemon continues from here.
+    public var revisionCeiling: Int?
+    public var heldInputs: [String]?
+    public var buildSha256: String?
+    public var driverVersion: String?
+    public var protocolVersion: Int?
 
-    public init(daemonPid: Int32, selfEnabledA11yPids: [Int32]) {
+    public init(
+        daemonPid: Int32,
+        selfEnabledA11yPids: [Int32],
+        revisionCeiling: Int? = nil,
+        heldInputs: [String]? = nil,
+        buildSha256: String? = nil,
+        driverVersion: String? = nil,
+        protocolVersion: Int? = nil
+    ) {
         self.daemonPid = daemonPid
         self.selfEnabledA11yPids = selfEnabledA11yPids
+        self.revisionCeiling = revisionCeiling
+        self.heldInputs = heldInputs
+        self.buildSha256 = buildSha256
+        self.driverVersion = driverVersion
+        self.protocolVersion = protocolVersion
+    }
+
+    public static func load(path: String) -> DaemonPersistedState? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+        return try? JSONDecoder().decode(DaemonPersistedState.self, from: data)
     }
 }
 
@@ -17,22 +45,31 @@ public struct DaemonPersistedState: Codable {
 public final class DaemonServer: DaemonLifecycleDelegate {
     private let driver: PlatformDriver
     private let lanes = LaneScheduler()
-    private let snapshots = SnapshotEngine()
+    private let snapshots: SnapshotEngine
     private let idempotency = IdempotencyCache()
     private let logger = DaemonLogger(path: BuildInfo.logPath)
     private let router: RpcRouter
 
     private let stateLock = NSLock()
+    private let persistLock = NSLock()
+    private let inFlight = DispatchGroup()
+    private var inFlightCount = 0
+    private var revisionCeiling = 0
     private var lastActivity = Date()
     private var shuttingDown = false
     private var shutdownReason = "idle"
     private var killGeneration: Int = 0
     private var listenFd: Int32 = -1
+    private var serverLockFd: Int32 = -1
     private var boundSocketIdentity: (dev: dev_t, ino: ino_t)? = nil
     private var signalSources: [DispatchSourceSignal] = []
 
     public init(driver: PlatformDriver) {
         self.driver = driver
+        let floor = DaemonPersistedState.load(path: BuildInfo.statePath)?.revisionCeiling ?? 0
+        let ceilingBox = CeilingBox()
+        self.snapshots = SnapshotEngine(revisionFloor: floor, persistCeiling: { ceilingBox.onReserve?($0) })
+        self.revisionCeiling = floor
         self.router = RpcRouter(
             driver: driver,
             snapshots: snapshots,
@@ -42,10 +79,44 @@ public final class DaemonServer: DaemonLifecycleDelegate {
             lifecycle: nil
         )
         self.router.lifecycle = self
+        ceilingBox.onReserve = { [weak self] ceiling in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            self.revisionCeiling = ceiling
+            self.stateLock.unlock()
+            self.persistState()
+        }
+    }
+
+    private final class CeilingBox {
+        var onReserve: ((Int) -> Void)?
     }
 
     public func run(idleTimeoutSec: TimeInterval = BuildInfo.defaultIdleTimeoutSec) throws {
         try ensureDirectories()
+
+        // Enforce single-daemon exclusivity (INV-SINGLE-DAEMON) even if launched directly outside CLI flock.
+        let srvLockFd = Darwin.open(BuildInfo.serverLockPath, O_CREAT | O_RDWR, 0o600)
+        guard srvLockFd >= 0 else {
+            throw DriverError(.driverUnavailable, "Failed to open daemon server lock at \(BuildInfo.serverLockPath) (errno=\(errno)).")
+        }
+        var lockAcquired = false
+        let lockDeadline = Date().addingTimeInterval(3.0)
+        while Date() < lockDeadline {
+            if c_server_flock(srvLockFd, LOCK_EX | LOCK_NB) == 0 {
+                lockAcquired = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        guard lockAcquired else {
+            Darwin.close(srvLockFd)
+            throw DriverError(.driverUnavailable, "Another agent-driver daemon instance is already running.")
+        }
+        stateLock.lock()
+        serverLockFd = srvLockFd
+        stateLock.unlock()
+
         loadPersistedA11yState()
         installSignalHandlers()
 
@@ -115,8 +186,21 @@ public final class DaemonServer: DaemonLifecycleDelegate {
     }
 
     private func persistState(activePid: Int32) {
+        persistLock.lock()
+        defer { persistLock.unlock() }
         let alivePids = driver.exportSelfEnabledA11yPids().filter { Self.isProcessAlive($0) }
-        let state = DaemonPersistedState(daemonPid: activePid, selfEnabledA11yPids: alivePids)
+        stateLock.lock()
+        let ceiling = revisionCeiling
+        stateLock.unlock()
+        let state = DaemonPersistedState(
+            daemonPid: activePid,
+            selfEnabledA11yPids: alivePids,
+            revisionCeiling: ceiling,
+            heldInputs: driver.heldInputs(),
+            buildSha256: activePid > 0 ? BuildInfo.buildSha256 : nil,
+            driverVersion: activePid > 0 ? BuildInfo.driverVersion : nil,
+            protocolVersion: activePid > 0 ? BuildInfo.protocolVersion : nil
+        )
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: URL(fileURLWithPath: BuildInfo.statePath), options: .atomic)
             chmod(BuildInfo.statePath, 0o600)
@@ -207,8 +291,17 @@ public final class DaemonServer: DaemonLifecycleDelegate {
             let method = (req["method"] as? String) ?? ""
             let params = (req["params"] as? [String: Any]) ?? [:]
 
+            inFlight.enter()
+            stateLock.lock()
+            inFlightCount += 1
+            stateLock.unlock()
             let (resp, shouldClose) = router.handle(reqId: reqId, method: method, params: params, peerPid: creds.pid)
             try? RpcFraming.writeJson(fd: fd, dict: resp)
+            stateLock.lock()
+            inFlightCount -= 1
+            lastActivity = Date()
+            stateLock.unlock()
+            inFlight.leave()
             if shouldClose {
                 let reason = (params["reason"] as? String) ?? "manual"
                 requestShutdown(reason: reason)
@@ -225,19 +318,23 @@ public final class DaemonServer: DaemonLifecycleDelegate {
     }
 
     private func loadPersistedA11yState() {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: BuildInfo.statePath)),
-              let state = try? JSONDecoder().decode(DaemonPersistedState.self, from: data) else {
-            return
-        }
+        guard let state = DaemonPersistedState.load(path: BuildInfo.statePath) else { return }
         let alive = state.selfEnabledA11yPids.filter { Self.isProcessAlive($0) }
         if !alive.isEmpty {
             driver.importSelfEnabledA11yPids(alive)
+        }
+        // A daemon that died while holding a key or button left it stuck system-wide.
+        if let held = state.heldInputs, !held.isEmpty, !Self.isProcessAlive(state.daemonPid) {
+            driver.releaseInputs(held)
         }
     }
 
     private func cleanupOnExit() {
         for s in signalSources { s.cancel() }
         signalSources.removeAll()
+        // Shutdown already cancelled waits; give running actions time to finish and answer
+        // instead of being killed halfway by process exit.
+        _ = inFlight.wait(timeout: .now() + .milliseconds(2000))
         driver.releaseAllHeld()
         let reason = currentShutdownReason()
         let ownedByUs: Bool = {
@@ -269,6 +366,14 @@ public final class DaemonServer: DaemonLifecycleDelegate {
                 unlink(BuildInfo.socketPath)
             }
         }
+        stateLock.lock()
+        let slFd = serverLockFd
+        serverLockFd = -1
+        stateLock.unlock()
+        if slFd >= 0 {
+            _ = c_server_flock(slFd, LOCK_UN)
+            Darwin.close(slFd)
+        }
     }
 
     private func startIdleWatchdog(idleTimeoutSec: TimeInterval) {
@@ -281,7 +386,7 @@ public final class DaemonServer: DaemonLifecycleDelegate {
                     self.snapshots.pruneDeadProcesses(isAlive: Self.isProcessAlive)
                     self.lanes.pruneDeadProcesses(isAlive: Self.isProcessAlive)
                 }
-                if Date().timeIntervalSince(self.getLastActivity()) >= idleTimeoutSec {
+                if self.isIdle(timeoutSec: idleTimeoutSec) {
                     self.requestShutdown(reason: "idle")
                     break
                 }
@@ -289,16 +394,16 @@ public final class DaemonServer: DaemonLifecycleDelegate {
         }
     }
 
+    private func isIdle(timeoutSec: TimeInterval) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return inFlightCount == 0 && Date().timeIntervalSince(lastActivity) >= timeoutSec
+    }
+
     private func touchActivity() {
         stateLock.lock()
         lastActivity = Date()
         stateLock.unlock()
-    }
-
-    private func getLastActivity() -> Date {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return lastActivity
     }
 
     private func currentShutdownReason() -> String {

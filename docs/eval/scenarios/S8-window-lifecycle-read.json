@@ -1,6 +1,6 @@
 {
   "id": "S8",
-  "version": 1,
+  "version": 3,
   "title": "Window Minimize/Unminimize Round-Trip & Untruncated Element Read",
   "status": "active",
   "suite": "extended",
@@ -19,11 +19,12 @@
   "goal_prompt": "Type over 250 characters in the background into a temporary `TextEdit` document, use semantic read to retrieve the full untruncated text in a single call (verifying exact length), then minimize that temporary window by `window_id`, unminimize it by the same `window_id` to restore visibility, and discard/close the temporary document cleanly.",
   "checks": [
     { "id": "S8.full-read", "desc": "Semantic read returns untruncated text >= 250 chars", "match": { "cmd": "act.read" }, "mode": "any", "expect": { "value_length": { "$gte": 250 } } },
-    { "id": "S8.minimize", "desc": "Minimize by window_id succeeds", "match": { "cmd": "window.minimize" }, "expect": { "ok": true } },
-    { "id": "S8.unminimize", "desc": "Unminimize by same window_id succeeds", "match": { "cmd": "window.unminimize" }, "expect": { "ok": true } }
+    { "id": "S8.minimize", "desc": "Minimize by window_id succeeds (via window.minimize or batch)", "match": { "cmd": ["window.minimize", "batch"] }, "mode": "any", "expect": { "_exit": 0, "ok": true, "_stdout_text": { "$contains": "\"minimize\"" } } },
+    { "id": "S8.unminimize", "desc": "Unminimize by same window_id succeeds (via window.unminimize or batch)", "match": { "cmd": ["window.unminimize", "batch"] }, "mode": "any", "expect": { "_exit": 0, "ok": true, "_stdout_text": { "$contains": "\"unminimize\"" } } }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-31", "note": "Added extended scenario covering Phase 3/5 act --op read and minimized window --window-id unminimize" },
-    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" }
+    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks" },
+    { "version": 3, "date": "2027-01-01", "note": "Allow S8.minimize and S8.unminimize to match either standalone window op or ui.batch step_results" }
   ]
 }

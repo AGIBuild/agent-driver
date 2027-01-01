@@ -1,6 +1,6 @@
 ---
 name: run-eval
-description: Orchestrate and judge an isolated AI-Native Evaluation run for agent-driver using tools/evaluator/evaluator.py. Use ONLY by the Orchestrator/Judge when asked to run smoke regression, evaluate agent-driver, or validate scenarios (S0-S12). NEVER load this skill into the black-box Executor subagent.
+description: Use when asked to run smoke regression, evaluate agent-driver, or validate scenarios (S0-S12) as the Orchestrator/Judge via tools/evaluator/evaluator.py. NEVER load this skill into the black-box Executor subagent.
 ---
 
 # `run-eval` — `agent-driver` Evaluation Orchestrator & Judge Protocol
@@ -19,9 +19,10 @@ Use `E="python3 tools/evaluator/evaluator.py"` as the **single source of truth**
 ```bash
 ./scripts/build-macos.sh
 $E select                              # inspect impacted scenarios (for release use --suite smoke)
-$E init --suite smoke                  # or --only S0 S1 ... S12; capture RUN_ID
+$E init --suite smoke                  # official repo run; use --scratch --only S12 for ephemeral local debugging
 $E code-gate --run "$RUN_ID"           # stop immediately if swift test fails
 ```
+For single-scenario or exploratory checks that should NOT be committed to `docs/eval/runs/`, always pass `--scratch` to `init` (cleanup via `$E scratch clean`).
 
 ### 2. Order Scenarios Safely
 - Always run **`S0` first** (rebuilds & restarts daemon).
@@ -42,10 +43,9 @@ For each scenario `<S>`:
    - For `S5` file-change trigger, call `$E fixture trigger-watch --delay-ms 500` immediately before `$E run -- wait ...`.
    - Never touch pre-existing user windows or call `osascript` / `pbcopy` / `pbpaste` to bypass `agent-driver`.
    - Never call `check`, `judge`, or `finalize`.
-3. After the Executor finishes `<S>`, run teardown & close the scenario:
+3. After the Executor finishes `<S>`, run one-step teardown, machine grading & scenario close:
    ```bash
-   $E fixture stop --scenario <S>
-   $E end --run "$RUN_ID" --scenario <S>   # check INV-3/INV-6 and any reported `leftovers`
+   $E close --run "$RUN_ID" --scenario <S>   # verifies & stops fixture (canary / S12 /api/state), runs deterministic graders & INV-3/INV-6, lists any remaining manual checks
    ```
 
 ### 4. Independent Judge Audit (Grounded in Raw Trace)

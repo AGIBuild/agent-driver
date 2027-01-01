@@ -12,16 +12,17 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import gates
+from . import fixtures, gates, graders
 from .catalog import load_capabilities, load_scenarios, scenario_hash
 from .projection import latest_baseline
-from .store import REPO_ROOT, EvalError, append_event, read_events, read_json, write_json_once
+from .store import REPO_ROOT, EvalError, append_event, read_events, read_json, scratch_runs_dir, write_json_once
 
-SENSITIVE_FLAGS = ("--text", "--value")
+SENSITIVE_FLAGS = ("--text", "--value", "--steps-json")
 FOCUS_CHANGING = {"window.focus", "window.raise", "app.activate", "app.launch", "app.quit"}
 CODE_GATE_COMMAND = ["swift", "test", "-Xswiftc", "-warnings-as-errors"]
 MAX_TRACE_STDOUT_CHARS = 12000
@@ -56,10 +57,53 @@ def _git(*args: str) -> str:
 
 
 def run_dir(eval_dir: Path, run_id: str) -> Path:
-    path = eval_dir / "runs" / run_id
-    if Path(run_id).name != run_id or not (path / "meta.json").is_file():
+    if Path(run_id).name != run_id:
         raise EvalError(f"unknown run '{run_id}'")
-    return path
+    path = eval_dir / "runs" / run_id
+    if (path / "meta.json").is_file():
+        return path
+    if run_id.startswith("scratch-"):
+        scratch_path = scratch_runs_dir() / run_id
+        if (scratch_path / "meta.json").is_file():
+            return scratch_path
+    raise EvalError(f"unknown run '{run_id}'")
+
+
+def list_scratch_runs() -> List[Dict[str, Any]]:
+    root = scratch_runs_dir()
+    if not root.is_dir():
+        return []
+    out: List[Dict[str, Any]] = []
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir() or entry.is_symlink() or not (entry / "meta.json").is_file():
+            continue
+        try:
+            meta = read_json(entry / "meta.json")
+            summary = read_json(entry / "summary.json") if (entry / "summary.json").is_file() else None
+        except EvalError:
+            continue
+        out.append({
+            "run_id": meta.get("run_id", entry.name),
+            "started_at": meta.get("started_at"),
+            "suite": meta.get("suite"),
+            "scenarios": [s["id"] for s in meta.get("scenarios", [])],
+            "finalized": summary is not None,
+            "verdict": summary.get("verdict") if summary else "LIVE",
+            "reasons": summary.get("reasons", []) if summary else [],
+            "path": str(entry),
+        })
+    return out
+
+
+def clean_scratch_runs() -> Dict[str, Any]:
+    root = scratch_runs_dir()
+    removed: List[str] = []
+    if root.is_dir():
+        for entry in sorted(root.iterdir()):
+            if entry.is_dir() and not entry.is_symlink() and entry.name.startswith("scratch-"):
+                shutil.rmtree(entry, ignore_errors=True)
+                removed.append(entry.name)
+    return {"ok": True, "removed": removed, "scratch_dir": str(root)}
 
 
 def _open_run(eval_dir: Path, run_id: str) -> Tuple[Path, Dict[str, Any]]:
@@ -90,7 +134,7 @@ def _next_run_number(eval_dir: Path) -> int:
     return highest + 1
 
 
-def init_run(eval_dir: Path, suite: str, only: Optional[List[str]] = None) -> Dict[str, Any]:
+def init_run(eval_dir: Path, suite: str, only: Optional[List[str]] = None, scratch: bool = False) -> Dict[str, Any]:
     catalog = load_scenarios(eval_dir)
     active = {sid: sc for sid, sc in catalog.items() if sc["status"] == "active"}
     required = [sid for sid, sc in active.items() if sc["suite"] == "smoke"]
@@ -107,9 +151,15 @@ def init_run(eval_dir: Path, suite: str, only: Optional[List[str]] = None) -> Di
     doctor = _driver_json("doctor")
     build = str(doctor.get("build_sha256") or "unknown")
     vision = bool(doctor.get("vision_ready", False))
-    date_str = dt.datetime.now().strftime("%Y-%m-%d")
-    run_num = _next_run_number(eval_dir)
-    run_id = f"{date_str}-run-{run_num:03d}"
+    if scratch:
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        run_id = f"scratch-{stamp}-{uuid.uuid4().hex[:6]}"
+        target_runs_dir = scratch_runs_dir()
+    else:
+        date_str = dt.datetime.now().strftime("%Y-%m-%d")
+        run_num = _next_run_number(eval_dir)
+        run_id = f"{date_str}-run-{run_num:03d}"
+        target_runs_dir = eval_dir / "runs"
 
     scenarios = []
     for sid in selected:
@@ -120,7 +170,8 @@ def init_run(eval_dir: Path, suite: str, only: Optional[List[str]] = None) -> Di
             "tier": sc["tier"], "step_budget": sc["step_budget"],
             "stdout_budget_chars": sc["stdout_budget_chars"], "checks": checks,
         })
-    meta = {
+    dirty = bool(_git("status", "--porcelain", "--", "Sources", "Package.swift", "schemas"))
+    meta: Dict[str, Any] = {
         "schema": "eval-run/1",
         "run_id": run_id,
         "suite": "targeted" if only else suite,
@@ -128,12 +179,25 @@ def init_run(eval_dir: Path, suite: str, only: Optional[List[str]] = None) -> Di
         "build_sha256": build,
         "driver_version": str(doctor.get("driver_version") or "unknown"),
         "git_commit": _git("rev-parse", "--short", "HEAD") or "unknown",
-        "git_dirty": bool(_git("status", "--porcelain", "--", "Sources", "Package.swift", "schemas")),
+        "git_dirty": dirty,
         "host": {"os": sys.platform, "arch": os.uname().machine, "vision_ready": vision},
         "required_smoke": required,
         "scenarios": scenarios,
     }
-    write_json_once(eval_dir / "runs" / run_id / "meta.json", meta)
+    if dirty and not scratch and eval_dir.resolve() == (REPO_ROOT / "docs" / "eval").resolve():
+        # Non-destructive reproducible snapshot of dirty working tree (never modifies working tree or stash list).
+        snap_sha = _git("stash", "create", f"eval-{run_id}")
+        if snap_sha:
+            ref_name = f"refs/eval/{run_id}"
+            _git("update-ref", ref_name, snap_sha)
+            meta["git_snapshot_sha"] = snap_sha[:12]
+            meta["git_snapshot_ref"] = ref_name
+        untracked = [p for p in _git("ls-files", "--others", "--exclude-standard").splitlines() if p]
+        if untracked:
+            meta["untracked_files"] = untracked[:50]
+    if scratch:
+        meta["ephemeral"] = True
+    write_json_once(target_runs_dir / run_id / "meta.json", meta)
     return meta
 
 
@@ -184,7 +248,14 @@ def _same(before: Any, after: Any) -> Optional[bool]:
     return None if before is None or after is None else before == after
 
 
+def _daemon_status() -> Dict[str, Any]:
+    return _driver_json("daemon", "status")
+
+
 def _textedit_windows() -> Optional[List[int]]:
+    # Guard with `daemon status` (autoStart: false) so checking residue after S7 never respawns a stopped daemon.
+    if not _daemon_status().get("ok"):
+        return None
     windows = _driver_json("windows").get("windows")
     if not isinstance(windows, list):
         return None
@@ -202,7 +273,7 @@ def begin(eval_dir: Path, run_id: str, sid: str) -> None:
         raise EvalError(f"{sid} already has evidence in this run; retries need a new run")
     session = state_dir(run_id, sid)
     session.mkdir(parents=True, mode=0o700, exist_ok=True)
-    log_path = _driver_json("doctor").get("log_path")
+    log_path = _daemon_status().get("log_path") or _driver_json("doctor").get("log_path")
     log = Path(log_path) if log_path else None
     state = {
         "textedit": _textedit_windows(),
@@ -218,8 +289,9 @@ def begin(eval_dir: Path, run_id: str, sid: str) -> None:
     append_event(path / "events.jsonl", {"kind": "begin", "scenario": sid, "ts": now()})
 
 
-def end(eval_dir: Path, run_id: str, sid: str) -> Dict[str, Any]:
-    path, _ = _open_run(eval_dir, run_id)
+def end(eval_dir: Path, run_id: str, sid: str, fixture_report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    path, meta = _open_run(eval_dir, run_id)
+    frozen = _frozen(meta, sid)
     session = state_dir(run_id, sid)
     if not (session / "state.json").is_file():
         raise EvalError(f"{sid} was not begun in this run")
@@ -235,18 +307,50 @@ def end(eval_dir: Path, run_id: str, sid: str) -> Dict[str, Any]:
             fresh = handle.read().decode("utf-8", errors="replace")
         log_clean = not any(text in fresh for text in typed)
 
-    residue: Optional[bool] = None
+    # Run deterministic machine graders BEFORE any extra driver calls (critical for S7 clean-state).
+    capture_stats = read_events(session / "capture_stats.jsonl") if (session / "capture_stats.jsonl").is_file() else []
+    s5_reads = read_events(session / "s5_reads.jsonl") if (session / "s5_reads.jsonl").is_file() else []
+    traces = read_trace(eval_dir, run_id, sid)
+    grader_ctx: Dict[str, Any] = {
+        "before": before,
+        "traces": traces,
+        "capture_stats": capture_stats,
+        "s5_reads": s5_reads,
+        "fixture_report": fixture_report or {},
+        "driver_json": _driver_json,
+    }
+    grader_checks, grader_evidence = graders.evaluate_graders(frozen.get("checks", []), grader_ctx)
+
+    # Always check temp artifact residue even when the daemon is stopped (e.g. S7).
+    leftover_files = sorted(set(_temp_artifacts()) - set(before.get("temp") or []))
     leftovers: Dict[str, Any] = {}
+    residue: bool = not leftover_files
+    if leftover_files:
+        leftovers["temp_files"] = leftover_files
+
+    if fixture_report and "canary_ok" in fixture_report:
+        if not fixture_report["canary_ok"]:
+            residue = False
+            leftovers["canary_violated"] = fixture_report.get("canary_reason") or "canary document was modified or closed"
+
     textedit = _textedit_windows()
     if before.get("textedit") is not None and textedit is not None:
         leftover_windows = sorted(set(textedit) - set(before["textedit"]))
-        leftover_files = sorted(set(_temp_artifacts()) - set(before["temp"]))
-        residue = not leftover_windows and not leftover_files
-        if leftover_windows or leftover_files:
-            leftovers = {"textedit_windows": leftover_windows, "temp_files": leftover_files}
+        if leftover_windows:
+            residue = False
+            leftovers["textedit_windows"] = leftover_windows
+        # When no canary fixture owns pre-existing window verification, keep symmetric check.
+        if not (fixture_report and "canary_ok" in fixture_report):
+            destroyed_windows = sorted(set(before["textedit"]) - set(textedit))
+            if destroyed_windows:
+                residue = False
+                leftovers["destroyed_textedit_windows"] = destroyed_windows
 
     invariants: Dict[str, Any] = {"INV-3": log_clean, "INV-6": residue}
     event: Dict[str, Any] = {"kind": "end", "scenario": sid, "ts": now(), "invariants": invariants}
+    if grader_checks:
+        event["checks"] = grader_checks
+        event["grader_evidence"] = grader_evidence
     if leftovers:
         event["leftovers"] = leftovers
     append_event(path / "events.jsonl", event)
@@ -259,7 +363,28 @@ def end(eval_dir: Path, run_id: str, sid: str) -> Dict[str, Any]:
                 ptr.unlink(missing_ok=True)
         except (EvalError, OSError):
             pass
-    return {**invariants, "leftovers": leftovers} if leftovers else invariants
+    out: Dict[str, Any] = {**invariants}
+    if grader_checks:
+        out["grader_checks"] = {cid: {"pass": grader_checks[cid], "evidence": grader_evidence.get(cid, "")} for cid in grader_checks}
+    if leftovers:
+        out["leftovers"] = leftovers
+    return out
+
+
+def close_scenario(eval_dir: Path, run_id: str, sid: str) -> Dict[str, Any]:
+    """One-step scenario closer: verify+stop fixture -> end (graders + invariants) -> report pending manual/judge items."""
+    _, meta = _open_run(eval_dir, run_id)
+    frozen = _frozen(meta, sid)
+    fixture_report = fixtures.verify_and_stop_fixture(sid)
+    end_res = end(eval_dir, run_id, sid, fixture_report=fixture_report)
+    pending_manual = [c["id"] for c in frozen.get("checks", []) if c.get("manual")]
+    return {
+        "scenario": sid,
+        "fixture": fixture_report,
+        "end": end_res,
+        "pending_manual_checks": pending_manual,
+        "needs_judge": True,
+    }
 
 
 def command_kind(argv: List[str]) -> str:
@@ -409,9 +534,40 @@ def exec_command(eval_dir: Path, run_id: str, sid: str, argv: List[str], teardow
     for secret in secrets:
         append_event(session / "typed.jsonl", {"text": secret}, mode=0o600)
 
+    # Independent kernel os.stat evidence for vision.capture (`path`) or vision.ocr --keep-image (`capture_path`)
+    # before the executor deletes temporary capture files.
+    if not teardown and proc.returncode == 0 and kind in ("vision.capture", "vision.ocr"):
+        cap_raw = payload.get("path") if kind == "vision.capture" else payload.get("capture_path")
+        if isinstance(cap_raw, str) and cap_raw:
+            cap_path = Path(cap_raw)
+            try:
+                st = os.stat(cap_path)
+                append_event(session / "capture_stats.jsonl", {
+                    "path": str(cap_path), "mode": f"{st.st_mode & 0o777:04o}", "size": st.st_size,
+                }, mode=0o600)
+            except OSError:
+                pass
+
+    # Independent single-write count on raw unredacted TextEdit text area (stores ONLY integer count, zero plaintext).
+    all_secrets = [e["text"] for e in read_events(session / "typed.jsonl") if len(e.get("text", "")) >= 4]
+    if not teardown and proc.returncode == 0 and all_secrets and kind in ("snapshot", "act.read", "input.type"):
+        needle = all_secrets[-1].lower()
+        body_text: Optional[str] = None
+        if kind == "act.read" and isinstance(payload.get("value"), str):
+            body_text = payload["value"]
+        elif isinstance(payload.get("tree"), str):
+            for line in payload["tree"].splitlines():
+                m = re.search(r"@e\d+\s+ta\b.*?val=\"([^\"]*)\"", line)
+                if m:
+                    body_text = m.group(1)
+                    break
+        if body_text is not None:
+            append_event(session / "s5_reads.jsonl", {
+                "cmd": kind, "occurrences": body_text.lower().count(needle),
+            }, mode=0o600)
+
     # Persist a gitignored, secret-redacted local trace so independent Judges audit raw command stdout
     # instead of trusting an Executor subagent's prose summary.
-    all_secrets = [e["text"] for e in read_events(session / "typed.jsonl") if len(e.get("text", "")) >= 4]
     def _sanitize(raw: str, limit: int) -> str:
         clean = raw
         for sec in all_secrets:
@@ -432,7 +588,11 @@ def exec_command(eval_dir: Path, run_id: str, sid: str, argv: List[str], teardow
     if not teardown:
         for check in frozen["checks"]:
             match = check.get("match")
-            if match and fnmatchcase(kind, match["cmd"]) and all(a in argv for a in match.get("argv_has", [])):
+            if not match:
+                continue
+            cmd_spec = match["cmd"]
+            cmd_pats = cmd_spec if isinstance(cmd_spec, list) else [cmd_spec]
+            if any(fnmatchcase(kind, pat) for pat in cmd_pats) and all(a in argv for a in match.get("argv_has", [])):
                 results[check["id"]] = expectation_met(check["expect"], observed)
 
     append_event(path / "events.jsonl", {
@@ -497,12 +657,31 @@ def record_code_gate(eval_dir: Path, run_id: str, command: Optional[List[str]] =
     return proc.returncode == 0
 
 
-def finalize(eval_dir: Path, run_id: str) -> Dict[str, Any]:
+def finalize(eval_dir: Path, run_id: str, require_complete: bool = False) -> Dict[str, Any]:
     path, meta = _open_run(eval_dir, run_id)
     events = read_events(path / "events.jsonl")
     if not any(e.get("kind") == "exec" for e in events):
         raise EvalError("nothing was executed; refusing to finalize an empty run")
     summary = gates.summarize_run(meta, events, latest_baseline(eval_dir))
+    if require_complete:
+        missing: List[str] = []
+        started = {e.get("scenario") for e in events if e.get("kind") in ("begin", "exec")}
+        ended = {e.get("scenario") for e in events if e.get("kind") == "end"}
+        for sc in summary["scenarios"]:
+            sid = sc["id"]
+            if sid not in started:
+                continue
+            if sid not in ended:
+                missing.append(f"{sid}: missing 'end'")
+            for chk in sc.get("checks", []):
+                if chk.get("source") == "manual" and chk.get("status") == "not_run":
+                    missing.append(f"{sid}: missing manual check '{chk['id']}'")
+            if not sc.get("judge"):
+                missing.append(f"{sid}: missing 'judge'")
+        if missing:
+            raise EvalError(
+                "refusing to freeze incomplete run (pass --allow-incomplete to override): " + "; ".join(missing)
+            )
     summary["finalized_at"] = now()
     summary["events_sha256"] = hashlib.sha256((path / "events.jsonl").read_bytes()).hexdigest()
     write_json_once(path / "summary.json", summary)

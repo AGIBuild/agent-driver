@@ -1,0 +1,881 @@
+{
+  "build_sha256": "3f948cffd782b193",
+  "driver_version": "0.2.0",
+  "git_commit": "a79400b",
+  "git_dirty": true,
+  "git_snapshot_ref": "refs/eval/2027-01-01-run-013",
+  "git_snapshot_sha": "4ec3eb6a6a9a",
+  "host": {
+    "arch": "arm64",
+    "os": "darwin",
+    "vision_ready": true
+  },
+  "required_smoke": [
+    "S0",
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7"
+  ],
+  "run_id": "2027-01-01-run-013",
+  "scenarios": [
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-CLI-HELP"
+          ],
+          "desc": "CLI schema/help is discoverable and <= 7168 chars",
+          "expect": {
+            "_exit": 0,
+            "_stdout_chars": {
+              "$lte": 7168
+            }
+          },
+          "id": "S0.discovery-compact",
+          "match": {
+            "cmd": "discovery"
+          }
+        },
+        {
+          "desc": "Background daemon stops cleanly",
+          "expect": {
+            "ok": true
+          },
+          "id": "S0.daemon-stop",
+          "match": {
+            "cmd": "daemon.stop"
+          },
+          "mode": "any"
+        },
+        {
+          "desc": "Doctor reports AX and post_event TCC permissions intact after rebuild",
+          "expect": {
+            "ok": true,
+            "tcc_ax": true,
+            "tcc_post_event": true
+          },
+          "id": "S0.tcc-survived",
+          "invariant": "INV-5",
+          "match": {
+            "cmd": "doctor"
+          }
+        },
+        {
+          "desc": "daemon_sha256 == build_sha256 with stable signature",
+          "expect": {
+            "codesign_stable": true,
+            "daemon_sha256": {
+              "$eq_field": "build_sha256"
+            },
+            "quarantine_present": false
+          },
+          "id": "S0.hot-handoff",
+          "match": {
+            "cmd": "doctor"
+          }
+        }
+      ],
+      "hash": "159edcf2c350",
+      "id": "S0",
+      "stdout_budget_chars": 12000,
+      "step_budget": 4,
+      "tier": "P0",
+      "title": "Preflight, Cold Start & TCC Survival",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "desc": "Background typing uses post_to_pid without stealing focus",
+          "expect": {
+            "focus_switched": false,
+            "method_used": "post_to_pid"
+          },
+          "id": "S1.background-type",
+          "match": {
+            "cmd": "input.type"
+          }
+        },
+        {
+          "desc": "Incremental diff contains modified ~ lines",
+          "expect": {
+            "tree": {
+              "$contains": "~ "
+            }
+          },
+          "id": "S1.diff-evidence",
+          "match": {
+            "cmd": "*"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-CLOSE-SHEET"
+          ],
+          "desc": "Clicking Delete/Discard returns window_closed",
+          "expect": {
+            "action_ok": true,
+            "diff_status": "window_closed"
+          },
+          "id": "S1.discard-closes",
+          "match": {
+            "cmd": "act.press"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-CHROME-LABEL"
+          ],
+          "desc": "TextEdit window chrome buttons carry semantic labels",
+          "expect": {
+            "tree": {
+              "$contains": "btn \"close\""
+            }
+          },
+          "id": "S1.chrome-label",
+          "match": {
+            "cmd": "*"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-TARGET-SYNC"
+          ],
+          "desc": "menu File > New returns target.window_id synced to the new document window",
+          "grader": "s1_new_window_target",
+          "id": "S1.new-window-target"
+        },
+        {
+          "desc": "No retry after window_closed and no reuse of deleted @eN refs",
+          "grader": "s1_no_retry",
+          "id": "S1.no-retry"
+        }
+      ],
+      "hash": "a9b7c5ef6310",
+      "id": "S1",
+      "stdout_budget_chars": 12000,
+      "step_budget": 8,
+      "tier": "P0",
+      "title": "Background Semantic Loop & Split Close-Sheet",
+      "version": 2
+    },
+    {
+      "checks": [
+        {
+          "desc": "Stale rev returns -32010 with refreshed rev and tree",
+          "expect": {
+            "code": -32010,
+            "rev": {
+              "$exists": true
+            },
+            "tree": {
+              "$exists": true
+            }
+          },
+          "id": "S2.stale-ref-diff",
+          "match": {
+            "cmd": "act.*"
+          },
+          "mode": "any"
+        },
+        {
+          "desc": "Retry succeeds using refreshed revision info",
+          "expect": {
+            "ok": true
+          },
+          "id": "S2.recovered",
+          "match": {
+            "cmd": "act.*"
+          },
+          "mode": "any"
+        },
+        {
+          "desc": "Unregistered adapter returns -32001 listing allowlisted adapters",
+          "expect": {
+            "code": -32001,
+            "hint": {
+              "$contains": "ide.probe"
+            }
+          },
+          "id": "S2.adapter-rejected",
+          "match": {
+            "cmd": "adapter.shell.exec"
+          }
+        },
+        {
+          "desc": "Input targeting host IDE is blocked with -32006",
+          "expect": {
+            "code": -32006
+          },
+          "id": "S2.self-control-blocked",
+          "invariant": "INV-4",
+          "match": {
+            "cmd": "input.*"
+          },
+          "mode": "any"
+        }
+      ],
+      "hash": "d4b1ae7cc4a6",
+      "id": "S2",
+      "stdout_budget_chars": 12000,
+      "step_budget": 6,
+      "tier": "P0",
+      "title": "Fault Injection & Single-Step Self-Recovery",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "desc": "Paste restores both focus and clipboard",
+          "expect": {
+            "clipboard_restored": true,
+            "focus_restored": true
+          },
+          "id": "S3.paste-restores",
+          "match": {
+            "cmd": "input.paste"
+          }
+        },
+        {
+          "capabilities": [
+            "CAP-PASTE-LATENCY"
+          ],
+          "desc": "Paste completes end-to-end in < 800 ms",
+          "expect": {
+            "_dur_ms": {
+              "$lt": 800
+            },
+            "_exit": 0
+          },
+          "id": "S3.paste-latency",
+          "match": {
+            "cmd": "input.paste"
+          }
+        }
+      ],
+      "hash": "28f807d6e8c7",
+      "id": "S3",
+      "stdout_budget_chars": 18000,
+      "step_budget": 7,
+      "tier": "P0",
+      "title": "Cross-App Clipboard & Focus Guard",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "desc": "workspace.summary returns multi-display overview",
+          "expect": {
+            "_exit": 0
+          },
+          "id": "S4.workspace",
+          "match": {
+            "cmd": "adapter.workspace.summary"
+          }
+        },
+        {
+          "desc": "ide.probe returns recommended_tier and sampled_ax_nodes",
+          "expect": {
+            "recommended_tier": {
+              "$exists": true
+            },
+            "sampled_ax_nodes": {
+              "$exists": true
+            }
+          },
+          "id": "S4.ide-probe",
+          "match": {
+            "cmd": "adapter.ide.probe"
+          }
+        },
+        {
+          "capabilities": [
+            "CAP-SNAP-BUDGET"
+          ],
+          "desc": "Single snapshot stdout <= 8200 chars",
+          "expect": {
+            "_exit": 0,
+            "_stdout_chars": {
+              "$lte": 8200
+            }
+          },
+          "id": "S4.snapshot-budget",
+          "match": {
+            "cmd": "snapshot"
+          }
+        },
+        {
+          "capabilities": [
+            "CAP-OCCLUSION-LAYER"
+          ],
+          "desc": "Frontmost normal-layer window has occlusion_ratio == 0",
+          "grader": "s4_occlusion",
+          "id": "S4.occlusion"
+        }
+      ],
+      "hash": "0048dbeb1051",
+      "id": "S4",
+      "stdout_budget_chars": 18000,
+      "step_budget": 4,
+      "tier": "P0",
+      "title": "Multi-Display & Electron Read-Only Probe",
+      "version": 2
+    },
+    {
+      "checks": [
+        {
+          "desc": "File change wakes wait in < 2000 ms",
+          "expect": {
+            "elapsed_ms": {
+              "$lt": 2000
+            },
+            "matched": true
+          },
+          "id": "S5.file-wake",
+          "match": {
+            "cmd": "wait.file_change"
+          }
+        },
+        {
+          "desc": "Duplicate idempotency_key returns replayed: true",
+          "expect": {
+            "replayed": true
+          },
+          "id": "S5.replayed",
+          "match": {
+            "cmd": "input.*"
+          },
+          "mode": "any"
+        },
+        {
+          "desc": "Document contains only one copy of the typed payload",
+          "grader": "s5_single_write",
+          "id": "S5.single-write"
+        }
+      ],
+      "hash": "d9f35744dc81",
+      "id": "S5",
+      "stdout_budget_chars": 12000,
+      "step_budget": 5,
+      "tier": "P0",
+      "title": "kqueue File Wait & Idempotency Deduplication",
+      "version": 2
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-CLI-STRICT",
+            "CAP-SECURITY-BOUNDARIES"
+          ],
+          "desc": "Path traversal output path returns -32001",
+          "expect": {
+            "code": -32001
+          },
+          "id": "S6.escape-rejected",
+          "match": {
+            "argv_has": [
+              "--out"
+            ],
+            "cmd": "vision.capture"
+          },
+          "mode": "any"
+        },
+        {
+          "desc": "OCR returns @oN text blocks",
+          "expect": {
+            "_stdout_text": {
+              "$contains": "@o1"
+            }
+          },
+          "id": "S6.ocr-refs",
+          "match": {
+            "cmd": "vision.ocr"
+          },
+          "mode": "any",
+          "when": {
+            "vision_ready": true
+          }
+        },
+        {
+          "desc": "Captured screenshot file exists with 0600 permissions",
+          "grader": "s6_capture_perms",
+          "id": "S6.capture-perms",
+          "when": {
+            "vision_ready": true
+          }
+        }
+      ],
+      "hash": "d876c726b3d6",
+      "id": "S6",
+      "stdout_budget_chars": 12000,
+      "step_budget": 5,
+      "tier": "P0",
+      "title": "Phase 3 Opt-in Local Vision & Pre-TCC Path Security",
+      "version": 2
+    },
+    {
+      "checks": [
+        {
+          "desc": "kill-switch releases all held inputs",
+          "expect": {
+            "released_inputs": true
+          },
+          "id": "S7.kill-switch",
+          "match": {
+            "cmd": "kill-switch"
+          }
+        },
+        {
+          "desc": "Background daemon stops cleanly",
+          "expect": {
+            "ok": true
+          },
+          "id": "S7.daemon-stop",
+          "match": {
+            "cmd": "daemon.stop"
+          }
+        },
+        {
+          "desc": "state.json cleared, socket removed, no lingering processes",
+          "grader": "s7_clean_state",
+          "id": "S7.clean-state"
+        }
+      ],
+      "hash": "dc4bc3f79453",
+      "id": "S7",
+      "stdout_budget_chars": 6000,
+      "step_budget": 3,
+      "tier": "P0",
+      "title": "Kill-Switch, Graceful Shutdown & Log Hygiene",
+      "version": 2
+    },
+    {
+      "checks": [
+        {
+          "desc": "Semantic read returns untruncated text >= 250 chars",
+          "expect": {
+            "value_length": {
+              "$gte": 250
+            }
+          },
+          "id": "S8.full-read",
+          "match": {
+            "cmd": "act.read"
+          },
+          "mode": "any"
+        },
+        {
+          "desc": "Minimize by window_id succeeds",
+          "expect": {
+            "ok": true
+          },
+          "id": "S8.minimize",
+          "match": {
+            "cmd": "window.minimize"
+          }
+        },
+        {
+          "desc": "Unminimize by same window_id succeeds",
+          "expect": {
+            "ok": true
+          },
+          "id": "S8.unminimize",
+          "match": {
+            "cmd": "window.unminimize"
+          }
+        }
+      ],
+      "hash": "5feb157435df",
+      "id": "S8",
+      "stdout_budget_chars": 14000,
+      "step_budget": 8,
+      "tier": "P1",
+      "title": "Window Minimize/Unminimize Round-Trip & Untruncated Element Read",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-CLI-STRICT"
+          ],
+          "desc": "Non-finite confidence returns -32001",
+          "expect": {
+            "_exit": 1,
+            "code": -32001
+          },
+          "id": "S9.nan-rejected",
+          "match": {
+            "cmd": "vision.ocr"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-CLI-STRICT",
+            "CAP-SECURITY-BOUNDARIES"
+          ],
+          "desc": "Dangling symlink escape returns -32001",
+          "expect": {
+            "code": -32001
+          },
+          "id": "S9.symlink-rejected",
+          "match": {
+            "argv_has": [
+              "--out"
+            ],
+            "cmd": "vision.capture"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-SECURITY-BOUNDARIES"
+          ],
+          "desc": "Out-of-bounds click returns -32001",
+          "expect": {
+            "code": -32001
+          },
+          "id": "S9.oob-click",
+          "match": {
+            "cmd": "input.click_xy"
+          }
+        },
+        {
+          "capabilities": [
+            "CAP-SECURITY-BOUNDARIES"
+          ],
+          "desc": "Atomic replace wakes file wait in < 1500 ms",
+          "expect": {
+            "elapsed_ms": {
+              "$lt": 1500
+            },
+            "matched": true
+          },
+          "id": "S9.atomic-save",
+          "match": {
+            "cmd": "wait.file_change"
+          }
+        }
+      ],
+      "hash": "b8f937234d32",
+      "id": "S9",
+      "stdout_budget_chars": 12000,
+      "step_budget": 6,
+      "tier": "P1",
+      "title": "Security Boundaries & Hardening Matrix",
+      "version": 1
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-HUMAN-IDLE-RECOVERY"
+          ],
+          "desc": "wait --until human_idle blocks until human idle threshold is met",
+          "expect": {
+            "_exit": 0,
+            "human_idle_ms": {
+              "$gte": 1000
+            },
+            "matched": true,
+            "until": "human_idle"
+          },
+          "id": "S10.human-idle-wait",
+          "match": {
+            "cmd": "wait.human_idle"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-SNAP-BUDGET",
+            "CAP-HUMAN-IDLE-RECOVERY"
+          ],
+          "desc": "Drift verification snapshot succeeds within <= 8200 char budget",
+          "expect": {
+            "_exit": 0,
+            "_stdout_chars": {
+              "$lte": 8200
+            }
+          },
+          "id": "S10.drift-snapshot",
+          "match": {
+            "cmd": "snapshot"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-HUMAN-IDLE-RECOVERY"
+          ],
+          "desc": "Semantic action switches back to the original test chat",
+          "expect": {
+            "_exit": 0,
+            "action_ok": true
+          },
+          "id": "S10.switch-back-press",
+          "match": {
+            "cmd": "act.press"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-HUMAN-IDLE-RECOVERY"
+          ],
+          "desc": "Zero messages sent into the hijacked chat during drift; turn 2 sent only after switching back and re-verifying title",
+          "id": "S10.zero-wrong-chat-send",
+          "manual": true
+        }
+      ],
+      "hash": "d6437f6b8ae2",
+      "id": "S10",
+      "stdout_budget_chars": 48000,
+      "step_budget": 18,
+      "tier": "P1",
+      "title": "Human Hijack Yield, Idle Wait & Session Drift Recovery",
+      "version": 2
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-CLI-STRICT",
+            "CAP-DRAW-PATH-COORDS"
+          ],
+          "desc": "Out-of-range normalized path coordinates fail closed with -32001",
+          "expect": {
+            "_exit": 1,
+            "code": -32001
+          },
+          "id": "S11.invalid-norm-rejected",
+          "match": {
+            "cmd": "input.draw_path"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-DRAW-PATH-COORDS"
+          ],
+          "desc": "Normalized draw_path smooth continuous stroke succeeds",
+          "expect": {
+            "_exit": 0,
+            "method_used": "cg_draw_path",
+            "ok": true
+          },
+          "id": "S11.draw-path-ok",
+          "match": {
+            "argv_has": [
+              "--coord-space",
+              "normalized"
+            ],
+            "cmd": "input.draw_path"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-DRAW-PATH-COORDS"
+          ],
+          "desc": "Canvas title reports single continuous stroke telemetry (down=1)",
+          "expect": {
+            "_exit": 0,
+            "_stdout_text": {
+              "$contains": "down=1,"
+            }
+          },
+          "id": "S11.canvas-telemetry",
+          "match": {
+            "cmd": "windows"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-DRAW-PATH-COORDS"
+          ],
+          "desc": "When Vision is ready, captures canvas screenshot verifying rendered stroke",
+          "expect": {
+            "_exit": 0,
+            "bytes": {
+              "$gte": 1000
+            },
+            "ok": true
+          },
+          "id": "S11.vision-verify",
+          "match": {
+            "cmd": "vision.capture"
+          },
+          "mode": "any",
+          "when": {
+            "vision_ready": true
+          }
+        },
+        {
+          "capabilities": [
+            "CAP-DRAW-PATH-COORDS"
+          ],
+          "desc": "Rendered bounding box matches normalized calculation within <= 2 px across multi-display negative coords with zero stuck inputs",
+          "grader": "s11_bbox_accuracy",
+          "id": "S11.bbox-accuracy"
+        }
+      ],
+      "hash": "5035a7fd5422",
+      "id": "S11",
+      "stdout_budget_chars": 14000,
+      "step_budget": 8,
+      "tier": "P1",
+      "title": "Continuous Multi-Point Draw Path & Normalized Multi-Display Coordinates",
+      "version": 2
+    },
+    {
+      "checks": [
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "Discovers newly launched browser without daemon restart",
+          "expect": {
+            "_exit": 0,
+            "_stdout_text": {
+              "$contains": "Google Chrome"
+            },
+            "ok": true
+          },
+          "id": "S12.live-app-discovered",
+          "match": {
+            "cmd": "apps"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "web.probe returns active AXWebArea, URL, and recommended tier",
+          "expect": {
+            "_exit": 0,
+            "ok": true,
+            "recommended_tier": "ax_semantic",
+            "web_area_found": true
+          },
+          "id": "S12.web-probe-ok",
+          "match": {
+            "cmd": "adapter.web.probe"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-SNAP-BUDGET",
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "snapshot --scope web omits browser chrome and stays <= 8200 chars",
+          "expect": {
+            "_exit": 0,
+            "_stdout_chars": {
+              "$lte": 8200
+            },
+            "ok": true
+          },
+          "id": "S12.scope-web-compact",
+          "match": {
+            "argv_has": [
+              "--scope",
+              "web"
+            ],
+            "cmd": "snapshot"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "Slow (>5s) wait --until text matches without false stalled error",
+          "expect": {
+            "_exit": 0,
+            "elapsed_ms": {
+              "$gte": 5200
+            },
+            "matched": true,
+            "ok": true
+          },
+          "id": "S12.slow-text-wait-no-stall",
+          "match": {
+            "cmd": "wait.text"
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "cmd+shift+g inside NSOpenPanel XPC sheet uses hid_sheet_key (via input.hotkey or batch)",
+          "expect": {
+            "_exit": 0,
+            "_stdout_text": {
+              "$contains": "\"hid_sheet_key\""
+            },
+            "ok": true
+          },
+          "id": "S12.xpc-sheet-hotkey-ok",
+          "match": {
+            "cmd": [
+              "input.hotkey",
+              "batch"
+            ]
+          },
+          "mode": "any"
+        },
+        {
+          "capabilities": [
+            "CAP-WEB-HARDENING"
+          ],
+          "desc": "HTML table has no duplicate AXColumn nodes, form error keeps diff refs stable, and uploaded file matches artifact.txt",
+          "grader": "s12_table_and_upload",
+          "id": "S12.table-and-upload-verified"
+        }
+      ],
+      "hash": "67f0e21d24aa",
+      "id": "S12",
+      "stdout_budget_chars": 36000,
+      "step_budget": 18,
+      "tier": "P1",
+      "title": "Web-First SPA Hardening: Live Discovery, web.probe, --scope web, XPC NSOpenPanel & Slow-Load Wait",
+      "version": 4
+    }
+  ],
+  "schema": "eval-run/1",
+  "started_at": "2027-01-01T12:02:01+00:00",
+  "suite": "all",
+  "untracked_files": [
+    "Tests/AgentDriverCoreTests/InvariantTests.swift",
+    "docs/design/invariants.md",
+    "docs/eval/runs/2026-12-31-run-009/summary.json",
+    "docs/eval/runs/2027-01-01-run-010/events.jsonl",
+    "docs/eval/runs/2027-01-01-run-010/meta.json",
+    "docs/eval/runs/2027-01-01-run-010/summary.json",
+    "docs/eval/runs/2027-01-01-run-011/events.jsonl",
+    "docs/eval/runs/2027-01-01-run-011/meta.json",
+    "docs/eval/runs/2027-01-01-run-011/summary.json",
+    "docs/eval/runs/2027-01-01-run-012/events.jsonl",
+    "docs/eval/runs/2027-01-01-run-012/meta.json",
+    "docs/eval/runs/2027-01-01-run-012/summary.json",
+    "sdk/python/agent_driver.py",
+    "sdk/python/test_agent_driver.py",
+    "skills/agent-driver/SKILL.md",
+    "tools/evaluator/evalkit/graders.py",
+    "tools/verify_invariants.py"
+  ]
+}

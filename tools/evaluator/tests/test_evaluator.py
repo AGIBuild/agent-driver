@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from evalkit import recorder  # noqa: E402
+from evalkit import graders, recorder  # noqa: E402
 from evalkit.projection import Projector  # noqa: E402
 from evalkit.select import select  # noqa: E402
 from evalkit.server import make_server  # noqa: E402
@@ -136,13 +136,22 @@ class EvaluatorTests(unittest.TestCase):
         del os.environ["FAKE_LEAK"]
         skipped = self.run_suite(fail_type=True)[1]
         self.assertEqual(skipped["verdict"], "HOLD")
-        self.assertIn("S1 not_run", skipped["reasons"])
+        self.assertIn("S1 incomplete (unmatched: S1.type)", skipped["reasons"])
+        s1_cell = next(s for s in skipped["scenarios"] if s["id"] == "S1")
+        self.assertEqual(s1_cell["result"], "incomplete")
         self.assertIsNone(Projector(self.root).build()["baseline"])
         with self.assertRaises(EvalError):
             recorder.init_run(self.root, "smoke", ["S77"])
         empty = recorder.init_run(self.root, "smoke")["run_id"]
         with self.assertRaises(EvalError):
             recorder.finalize(self.root, empty)
+        # Running only S0 inside a full smoke init leaves S1 genuinely not_run (0 execs)
+        partial_exec = recorder.init_run(self.root, "smoke")["run_id"]
+        recorder.begin(self.root, partial_exec, "S0")
+        self.exec(partial_exec, "S0", "doctor")
+        recorder.end(self.root, partial_exec, "S0")
+        partial_summary = recorder.finalize(self.root, partial_exec)
+        self.assertIn("S1 not_run", partial_summary["reasons"])
 
     def test_focus_is_compared_per_call_not_across_the_scenario(self) -> None:
         run_id = recorder.init_run(self.root, "smoke", ["S0"])["run_id"]
@@ -183,6 +192,66 @@ class EvaluatorTests(unittest.TestCase):
         data["checks"][0]["capabilities"] = []
         path.write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(status(), "graduated")
+
+    def test_graduation_advances_on_verified_non_rollback_hold_without_setting_baseline(self) -> None:
+        run_id, _ = self.run_suite(judge=False, finalize=False)
+        recorder.record_friction(self.root, run_id, "CAP-TYPE", "initial friction")
+        recorder.finalize(self.root, run_id)
+
+        # Three distinct builds where CAP-TYPE passes with passing code gate, even though judge is omitted (HOLD)
+        for ch in ("e", "f", "g"):
+            _, summary = self.run_suite(build=ch * 16, judge=False)
+            self.assertEqual(summary["verdict"], "HOLD")
+
+        model = Projector(self.root).build()
+        self.assertEqual(model["capabilities"][0]["status"], "graduated")
+        self.assertIsNone(model["baseline"], "HOLD runs must never become the release baseline")
+
+    def test_scratch_run_stays_outside_repo_and_cleans_up(self) -> None:
+        scratch_root = self.tmp / "scratch-store"
+        with mock.patch.dict(os.environ, {"AGENT_DRIVER_EVAL_SCRATCH_DIR": str(scratch_root)}):
+            meta = recorder.init_run(self.root, "smoke", only=["S1"], scratch=True)
+            run_id = meta["run_id"]
+            self.assertTrue(run_id.startswith("scratch-"))
+            self.assertTrue(meta.get("ephemeral"))
+            self.assertEqual(list((self.root / "runs").iterdir()), [], "Scratch run must never touch repo runs/")
+
+            recorder.record_code_gate(self.root, run_id, [sys.executable, "-c", "pass"])
+            recorder.begin(self.root, run_id, "S1")
+            self.exec(run_id, "S1", "input", "--op", "type", "--text", "hello-scratch")
+            self.exec(run_id, "S1", "input", "--op", "hotkey", "--allow-nothing")
+            recorder.end(self.root, run_id, "S1")
+            recorder.record_judge(self.root, run_id, "S1", "judge-agent", [2, 2, 2, 2])
+            self.assertEqual(len(recorder.read_trace(self.root, run_id, "S1")), 2)
+
+            summary = recorder.finalize(self.root, run_id)
+            self.assertEqual(summary["verdict"], "PARTIAL")
+            self.assertEqual(summary["scenarios"][0]["result"], "pass")
+            self.assertEqual(list((self.root / "runs").iterdir()), [], "Finalized scratch run must stay outside repo")
+
+            listed = recorder.list_scratch_runs()
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]["run_id"], run_id)
+            self.assertTrue(listed[0]["finalized"])
+
+            cleaned = recorder.clean_scratch_runs()
+            self.assertEqual(cleaned["removed"], [run_id])
+            self.assertEqual(recorder.list_scratch_runs(), [])
+
+    def test_list_cmd_matcher_ignores_unrelated_commands(self) -> None:
+        self.write("scenarios/S1-b.json", scenario("S1", [
+            {"id": "S1.multi", "desc": "match hotkey or batch only", "mode": "any",
+             "match": {"cmd": ["input.hotkey", "batch"]}, "expect": {"ok": True}},
+        ]))
+        run_id = recorder.init_run(self.root, "smoke", ["S1"])["run_id"]
+        recorder.begin(self.root, run_id, "S1")
+        self.exec(run_id, "S1", "doctor")
+        self.exec(run_id, "S1", "input", "--op", "hotkey", "--keys", "cmd+s")
+        recorder.end(self.root, run_id, "S1")
+        events = [json.loads(l) for l in (self.root / "runs" / run_id / "events.jsonl").read_text().splitlines() if l.strip()]
+        execs = [e for e in events if e.get("kind") == "exec"]
+        self.assertEqual(execs[0]["checks"], {}, "Unrelated doctor call must not emit spurious check False")
+        self.assertEqual(execs[1]["checks"], {"S1.multi": True})
 
     def test_bad_data_degrades_one_run_not_the_view(self) -> None:
         first, _ = self.run_suite()
@@ -305,6 +374,119 @@ class EvaluatorTests(unittest.TestCase):
         self.assertEqual(live["invariants"]["INV-2"], "pass")
         self.assertRegex(run_id, r"^\d{4}-\d{2}-\d{2}-run-\d{3}$")
         self.assertTrue(live["label"].startswith("Run #"))
+
+    def test_end_never_respawns_stopped_daemon_and_detects_destroyed_windows_and_incomplete_finalize(self) -> None:
+        self.write("scenarios/S7-s.json", scenario("S7", [
+            {"id": "S7.m", "desc": "manual check", "manual": True},
+        ]))
+        run_id = recorder.init_run(self.root, "smoke", ["S7"])["run_id"]
+        # Simulate daemon stopped before `end`: `_daemon_status` returns ok=False so `windows` must not be called.
+        recorder.begin(self.root, run_id, "S7")
+        self.exec(run_id, "S7", "daemon", "stop")
+        with mock.patch.object(recorder, "_daemon_status", return_value={"ok": False}):
+            with mock.patch.object(recorder, "_driver_json", side_effect=AssertionError("must not invoke driver when daemon is stopped")):
+                end_res = recorder.end(self.root, run_id, "S7")
+        self.assertTrue(end_res["INV-6"], "temp artifact check still runs when daemon is stopped")
+
+        # Strict finalize refuses to freeze while manual check & judge are missing, keeping run mutable.
+        with self.assertRaises(EvalError) as ctx:
+            recorder.finalize(self.root, run_id, require_complete=True)
+        self.assertIn("S7.m", str(ctx.exception))
+        self.assertFalse((self.root / "runs" / run_id / "summary.json").exists())
+        recorder.record_check(self.root, run_id, "S7.m", True, "verified clean state")
+        recorder.record_judge(self.root, run_id, "S7", "judge-agent", [2, 2, 2, 2])
+        summary = recorder.finalize(self.root, run_id, require_complete=True)
+        self.assertTrue((self.root / "runs" / run_id / "summary.json").exists())
+        self.assertEqual(summary["scenarios"][0]["result"], "pass")
+
+        # Destroying a pre-existing TextEdit window fails INV-6 symmetrically.
+        run2 = recorder.init_run(self.root, "smoke", ["S1"])["run_id"]
+        with mock.patch.object(recorder, "_textedit_windows", return_value=[100, 200]):
+            recorder.begin(self.root, run2, "S1")
+        with mock.patch.object(recorder, "_textedit_windows", return_value=[100]):
+            end2 = recorder.end(self.root, run2, "S1")
+        self.assertFalse(end2["INV-6"])
+        self.assertEqual(end2["leftovers"]["destroyed_textedit_windows"], [200])
+
+    def test_machine_graders_positive_and_negative_cases_and_canary_mode(self) -> None:
+        # 1. s1_new_window_target: catches stale window (Run #11 bug) and passes new window
+        stale_trace = [{"phase": "op", "cmd": "menu", "exit": 0, "stdout": json.dumps({"target": {"window_id": 100}})}]
+        fresh_trace = [{"phase": "op", "cmd": "menu", "exit": 0, "stdout": json.dumps({"target": {"window_id": 200}})}]
+        self.assertFalse(graders.grade_s1_new_window_target({"before": {"textedit": [100]}, "traces": stale_trace})[0])
+        self.assertTrue(graders.grade_s1_new_window_target({"before": {"textedit": [100]}, "traces": fresh_trace})[0])
+
+        # 2. s1_no_retry: fails if act retried after window_closed
+        closed = {"phase": "op", "cmd": "act.press", "exit": 0, "argv": ["act", "--window-id", "200"],
+                  "stdout": json.dumps({"diff_status": "window_closed", "target": {"window_id": 200}})}
+        retry = {"phase": "op", "cmd": "act.press", "exit": 1, "argv": ["act", "--window-id", "200"], "stdout": "{}"}
+        self.assertTrue(graders.grade_s1_no_retry({"traces": [closed]})[0])
+        self.assertFalse(graders.grade_s1_no_retry({"traces": [closed, retry]})[0])
+
+        # 3. s4_occlusion
+        self.assertTrue(graders.grade_s4_occlusion({"driver_json": lambda *_: {"windows": [{"app": "Code", "state": "foreground_top", "occlusion_ratio": 0}]}})[0])
+        self.assertFalse(graders.grade_s4_occlusion({"driver_json": lambda *_: {"windows": [{"app": "Code", "state": "foreground_top", "occlusion_ratio": 0.5}]}})[0])
+
+        # 4. s5_single_write
+        self.assertTrue(graders.grade_s5_single_write({"s5_reads": [{"cmd": "snapshot", "occurrences": 1}]})[0])
+        self.assertFalse(graders.grade_s5_single_write({"s5_reads": [{"cmd": "snapshot", "occurrences": 2}]})[0])
+
+        # 5. s6_capture_perms (independent os.stat)
+        self.assertTrue(graders.grade_s6_capture_perms({"capture_stats": [{"path": "/tmp/a.png", "mode": "0600", "size": 4096}]})[0])
+        self.assertFalse(graders.grade_s6_capture_perms({"capture_stats": [{"path": "/tmp/a.png", "mode": "0644", "size": 4096}]})[0])
+
+        # 6. s7_clean_state (passive audit)
+        v1 = self.tmp / "v1-audit"
+        v1.mkdir()
+        (v1 / "state.json").write_text(json.dumps({"daemonPid": 0, "selfEnabledA11yPids": []}), encoding="utf-8")
+        self.assertTrue(graders.grade_s7_clean_state({"v1_dir": v1, "daemon_procs": []})[0])
+        (v1 / "driver.sock").write_text("", encoding="utf-8")
+        self.assertFalse(graders.grade_s7_clean_state({"v1_dir": v1, "daemon_procs": []})[0])
+
+        # 7. s11_bbox_accuracy (multi-display negative coords)
+        draw_trace = {
+            "cmd": "input.draw_path", "exit": 0,
+            "argv": ["input", "--op", "draw_path", "--coord-space", "normalized", "--path-json", "[[0.2,0.2],[0.8,0.8]]"],
+            "stdout": json.dumps({"ok": True}),
+        }
+        win_ok = {
+            "cmd": "windows", "exit": 0, "argv": ["windows"],
+            "stdout": json.dumps({"windows": [{"bounds": {"x": -1000, "y": -500, "w": 500, "h": 500},
+                                               "title": "s11 down=1, move=40, up=1, screen=-900,-400..-601,-101"}]}),
+        }
+        win_bad = {
+            "cmd": "windows", "exit": 0, "argv": ["windows"],
+            "stdout": json.dumps({"windows": [{"bounds": {"x": -1000, "y": -500, "w": 500, "h": 500},
+                                               "title": "s11 down=1, move=40, up=1, screen=-850,-400..-601,-101"}]}),
+        }
+        self.assertTrue(graders.grade_s11_bbox_accuracy({"traces": [draw_trace, win_ok]})[0])
+        self.assertFalse(graders.grade_s11_bbox_accuracy({"traces": [draw_trace, win_bad]})[0])
+
+        # 8. s12_table_and_upload
+        s12_traces = [
+            {"phase": "op", "cmd": "snapshot", "exit": 0, "argv": ["snapshot", "--scope", "web"],
+             "stdout": json.dumps({"tree": "web\n  @e6 tbl \"Service Metrics\"\n    @e7 row"})},
+            {"phase": "op", "cmd": "act.press", "exit": 0, "argv": ["act"],
+             "stdout": json.dumps({"mode": "diff", "tree": "# diff\n+ txt val=\"Validation error: name\""})},
+        ]
+        fx_ok = {"artifact_sha256": "abc123", "api_state": {"uploads": [{"filename": "artifact.txt", "sha256": "abc123"}]}}
+        fx_bad = {"artifact_sha256": "abc123", "api_state": {"uploads": []}}
+        self.assertTrue(graders.grade_s12_table_and_upload({"traces": s12_traces, "fixture_report": fx_ok})[0])
+        self.assertFalse(graders.grade_s12_table_and_upload({"traces": s12_traces, "fixture_report": fx_bad})[0])
+
+        # 9. Canary violation fails INV-6 while clean canary allows unrelated user window closure
+        run3 = recorder.init_run(self.root, "smoke", ["S1"])["run_id"]
+        with mock.patch.object(recorder, "_textedit_windows", return_value=[100, 200]):
+            recorder.begin(self.root, run3, "S1")
+        with mock.patch.object(recorder, "_textedit_windows", return_value=[100]):
+            end_ok = recorder.end(self.root, run3, "S1", fixture_report={"canary_ok": True, "canary_window_id": 200})
+        self.assertTrue(end_ok["INV-6"])
+        run4 = recorder.init_run(self.root, "smoke", ["S1"])["run_id"]
+        with mock.patch.object(recorder, "_textedit_windows", return_value=[100, 200]):
+            recorder.begin(self.root, run4, "S1")
+        with mock.patch.object(recorder, "_textedit_windows", return_value=[100]):
+            end_bad = recorder.end(self.root, run4, "S1", fixture_report={"canary_ok": False, "canary_reason": "canary closed"})
+        self.assertFalse(end_bad["INV-6"])
+        self.assertIn("canary_violated", end_bad["leftovers"])
 
 
 if __name__ == "__main__":

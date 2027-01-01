@@ -1,6 +1,6 @@
 {
   "id": "S6",
-  "version": 1,
+  "version": 2,
   "title": "Phase 3 Opt-in Local Vision & Pre-TCC Path Security",
   "status": "active",
   "suite": "smoke",
@@ -21,10 +21,10 @@
     { "id": "S6.escape-rejected", "desc": "Path traversal output path returns -32001", "match": { "cmd": "vision.capture", "argv_has": ["--out"] }, "mode": "any", "expect": { "code": -32001 }, "capabilities": ["CAP-CLI-STRICT", "CAP-SECURITY-BOUNDARIES"] },
     { "id": "S6.fail-closed", "desc": "Without Screen Recording TCC, returns -32004 with grant hint", "when": { "vision_ready": false }, "match": { "cmd": "vision.*" }, "mode": "any", "expect": { "code": -32004, "hint": { "$contains": "grant --with-vision" } } },
     { "id": "S6.ocr-refs", "desc": "OCR returns @oN text blocks", "when": { "vision_ready": true }, "match": { "cmd": "vision.ocr" }, "mode": "any", "expect": { "_stdout_text": { "$contains": "@o1" } } },
-    { "id": "S6.capture-perms", "desc": "Captured screenshot file exists with 0600 permissions", "when": { "vision_ready": true }, "manual": true }
+    { "id": "S6.capture-perms", "desc": "Captured screenshot file exists with 0600 permissions", "when": { "vision_ready": true }, "grader": "s6_capture_perms" }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario with pre-TCC traversal assertion" },
-    { "version": 2, "date": "2026-12-31", "note": "Executable checks split by vision_ready; goal no longer names commands or paths" }
+    { "version": 2, "date": "2027-01-01", "note": "Upgraded S6.capture-perms to independent os.stat machine grader" }
   ]
 }

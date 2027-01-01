@@ -111,7 +111,7 @@ GLOSSARY: Dict[str, Dict[str, Any]] = {
             "Recorded >= 1 failure or friction event and has not yet graduated",
         ],
         "impact": "`select` automatically includes scenarios covering this capability to prevent silent regressions.",
-        "action": f"Pass its assertions across {GRADUATION_STREAK} distinct builds in native SHIP runs to graduate.",
+        "action": f"Pass its assertions across {GRADUATION_STREAK} distinct verified builds (native non-ROLLBACK runs with passing code gate) to graduate.",
     },
     "regressed": {
         "group": "gate",
@@ -123,16 +123,16 @@ GLOSSARY: Dict[str, Dict[str, Any]] = {
             "Observed fail or friction after reaching graduated status",
         ],
         "impact": "Resets graduation streak to 0, re-enables mandatory smoke selection, and raises a top-priority alert.",
-        "action": "Investigate the recent regression root cause and rebuild a 3-build SHIP streak.",
+        "action": "Investigate the recent regression root cause and rebuild a 3-build verified streak.",
     },
     "graduated": {
         "group": "gate",
         "code": "Graduated",
         "label": "Graduated (Stable)",
         "tone": "pass",
-        "summary": f"Verified passing across {GRADUATION_STREAK} consecutive distinct builds in native SHIP runs.",
+        "summary": f"Verified passing across {GRADUATION_STREAK} distinct native builds (zero P0 invariant failures, code gate passing).",
         "criteria": [
-            f"All assertions passed across {GRADUATION_STREAK} distinct build_sha256 native SHIP runs after prior failure",
+            f"All assertions for this capability passed across {GRADUATION_STREAK} distinct build_sha256 native non-ROLLBACK runs after prior failure",
         ],
         "impact": "No longer forces unrelated targeted runs to pull its scenarios (still included in full smoke).",
         "action": "Maintain stability; any future failure automatically flips status back to Regressed.",
@@ -201,6 +201,8 @@ def _row(run: Dict[str, Any]) -> Dict[str, Any]:
 
 def scenario_health(model: Dict[str, Any]) -> List[Dict[str, Any]]:
     finished = _finished(model)
+    latest_run_id = finished[-1]["run_id"] if finished else None
+    latest_native_build = next((r["build"] for r in reversed(finished) if r["kind"] == "native"), None)
     meta_by_id = {s["id"]: s for s in model["scenarios"]}
     specs = model.get("scenario_specs", {})
     ids = set(meta_by_id).union(*(r["cells"] for r in finished))
@@ -217,8 +219,17 @@ def scenario_health(model: Dict[str, Any]) -> List[Dict[str, Any]]:
         for run, cell in series[-RECENT_STRIP:]:
             if run["kind"] == "native":
                 outcomes.setdefault((run["build"], cell["hash"]), set()).add(cell["result"])
+        flaky_on_latest = (
+            latest_native_build is not None
+            and any(build == latest_native_build and len(results) > 1 for (build, _), results in outcomes.items())
+        )
         last_fail = next((run for run, cell in reversed(series) if cell["result"] == "fail"), None)
         window = passed[-RATE_WINDOW:]
+        newly_broken = (
+            _ref(series[-1][0])
+            if len(series) > 1 and passed[-2:] == [True, False] and series[-1][0]["run_id"] == latest_run_id
+            else None
+        )
         health.append({
             "id": sid,
             "title": meta.get("title", ""),
@@ -232,9 +243,10 @@ def scenario_health(model: Dict[str, Any]) -> List[Dict[str, Any]]:
             "rate_recent": round(100 * sum(window) / len(window)) if window else None,
             "rate_all": round(100 * sum(passed) / len(passed)) if passed else None,
             "flaky_builds": sum(1 for results in outcomes.values() if len(results) > 1),
+            "flaky_on_latest_build": flaky_on_latest,
             "last_fail": _ref(last_fail) if last_fail else None,
             "recent": [{**_ref(run), "result": cell["result"]} for run, cell in series[-RECENT_STRIP:]],
-            "newly_broken": _ref(series[-1][0]) if len(series) > 1 and passed[-2:] == [True, False] else None,
+            "newly_broken": newly_broken,
         })
     return health
 
@@ -313,20 +325,27 @@ def attention(model: Dict[str, Any], health: List[Dict[str, Any]]) -> List[Dict[
     for item in health:
         if item["newly_broken"]:
             add("error", f"{item['id']} passed previously, failed now", item["newly_broken"])
-    flaky = sorted((h for h in health if h["flaky_builds"]), key=lambda h: -h["flaky_builds"])
+    flaky = sorted((h for h in health if h.get("flaky_on_latest_build")), key=lambda h: -h["flaky_builds"])
     if flaky:
         names = ", ".join(
             f"{h['id']} ({h['flaky_builds']} {'build' if h['flaky_builds'] == 1 else 'builds'})"
             for h in flaky
         )
-        add("warn", f"Flaky (both pass and fail on same build, last {RECENT_STRIP}): {names}", flaky[0]["last_fail"])
+        add("warn", f"Flaky on latest build: {names}", flaky[0]["last_fail"])
+    # Only alert on capabilities that are STILL failing on their most recent native execution;
+    # already-resolved regressed/mandatory failures awaiting 3-build graduation remain visible below.
     recent = {r["run_id"] for r in finished[-MANDATORY_WINDOW:] if r["kind"] == "native"}
-    failing = [(cap["id"], [f for f in cap["failures"] if f["run_id"] in recent]) for cap in model["capabilities"]]
-    failing = sorted(((cid, hits) for cid, hits in failing if hits), key=lambda pair: -len(pair[1]))
-    if failing:
-        names = ", ".join(f"{cid} ({len(hits)}x)" for cid, hits in failing)
-        add("warn", f"Capabilities failing in last {MANDATORY_WINDOW} runs: {names}",
-            {k: failing[0][1][-1][k] for k in ("run_id", "label")})
+    active_failing = []
+    for cap in model["capabilities"]:
+        if cap.get("latest_status") in ("fail", "friction"):
+            hits = [f for f in cap["failures"] if f["run_id"] in recent]
+            if hits:
+                active_failing.append((cap["id"], hits))
+    active_failing.sort(key=lambda pair: -len(pair[1]))
+    if active_failing:
+        names = ", ".join(f"{cid} ({len(hits)}x)" for cid, hits in active_failing)
+        add("warn", f"Currently failing capabilities: {names}",
+            {k: active_failing[0][1][-1][k] for k in ("run_id", "label")})
     if finished and finished[-1]["kind"] != "legacy" and not model["baseline"]:
         add("info", "No release baseline yet (requires a machine-graded SHIP run)")
     order = {"error": 0, "warn": 1, "info": 2}

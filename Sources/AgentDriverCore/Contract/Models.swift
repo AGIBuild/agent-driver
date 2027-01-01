@@ -155,6 +155,10 @@ public struct CanonicalTarget {
         self.windowTitle = windowTitle
     }
 
+    public func withWindowId(_ windowId: Int, title: String? = nil) -> CanonicalTarget {
+        CanonicalTarget(bundleId: bundleId, name: name, appPath: appPath, pid: pid, windowId: windowId, windowTitle: title)
+    }
+
     public func toDict() -> [String: Any] {
         var out: [String: Any] = [
             "bundle_id": bundleId,
@@ -590,16 +594,18 @@ public struct OcrResult {
         self.capturePath = capturePath
     }
 
-    public func toDict() -> [String: Any] {
+    public func toDict(includeBlocks: Bool = true) -> [String: Any] {
         var out: [String: Any] = [
             "count": blocks.count,
             "total_count": totalCount,
             "truncated": truncated,
             "image_width": imageWidth,
             "image_height": imageHeight,
-            "tree": compactText,
-            "blocks": blocks.map { $0.toDict() }
+            "tree": compactText
         ]
+        if includeBlocks {
+            out["blocks"] = blocks.map { $0.toDict() }
+        }
         if let p = capturePath { out["capture_path"] = p }
         return out
     }

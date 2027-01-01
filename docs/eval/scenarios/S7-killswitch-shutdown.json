@@ -1,6 +1,6 @@
 {
   "id": "S7",
-  "version": 1,
+  "version": 2,
   "title": "Kill-Switch, Graceful Shutdown & Log Hygiene",
   "status": "active",
   "suite": "smoke",
@@ -21,10 +21,10 @@
   "checks": [
     { "id": "S7.kill-switch", "desc": "kill-switch releases all held inputs", "match": { "cmd": "kill-switch" }, "expect": { "released_inputs": true } },
     { "id": "S7.daemon-stop", "desc": "Background daemon stops cleanly", "match": { "cmd": "daemon.stop" }, "expect": { "ok": true } },
-    { "id": "S7.clean-state", "desc": "state.json cleared, socket removed, no lingering processes", "manual": true }
+    { "id": "S7.clean-state", "desc": "state.json cleared, socket removed, no lingering processes", "grader": "s7_clean_state" }
   ],
   "changelog": [
     { "version": 1, "date": "2026-12-30", "note": "Initial v1 smoke scenario" },
-    { "version": 2, "date": "2026-12-31", "note": "Prose grader_checks replaced by executable checks; log hygiene graded by INV-3" }
+    { "version": 2, "date": "2027-01-01", "note": "Upgraded S7.clean-state to passive independent machine grader" }
   ]
 }
